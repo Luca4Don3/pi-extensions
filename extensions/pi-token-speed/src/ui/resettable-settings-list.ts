@@ -159,7 +159,9 @@ export class ResettableSettingsList extends SettingsList {
    * @returns An array of rendered text lines.
    */
   override render(width: number): string[] {
-    const lines = super.render(width);
+    // pi 1.6 起子菜单可能返回 Container 的缓存数组（readonly）；
+    // 复制后再改写提示行，避免污染渲染缓存。
+    const lines = [...super.render(width)];
     const last = lines[lines.length - 1];
     if (last === undefined) return lines;
 

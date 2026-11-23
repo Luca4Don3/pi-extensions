@@ -69,7 +69,8 @@ export class HexColorInput extends Input {
    * @returns An array of rendered text lines.
    */
   override render(width: number): string[] {
-    const lines = super.render(width);
+    // pi 1.6 起父类 render() 返回 readonly 数组，先复制再局部处理。
+    const lines = [...super.render(width)];
     const value = this.getValue();
     if (!isValidHex(value)) return lines;
 
