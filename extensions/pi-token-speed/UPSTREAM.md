@@ -15,7 +15,7 @@
 
 1. 入口从上游的 `src/index.ts` 调整为 `extensions/pi-token-speed/index.ts`，仅做转发。这样 pi 的启动资源列表与 `pi config` 显示为 `pi-extensions:pi-token-speed`，而不是 `src/index.ts`。
 2. `src/**` 与上游 0.12.0 保持一致，未修改任何逻辑、配置项、命令或默认值。
-3. 未收录上游的 `tests/`、`package-lock.json` 与构建脚本；本目录被根 `tsconfig.json` 排除，因为上游使用 bundler 风格的无扩展名相对导入，与根配置的 NodeNext 解析不一致。运行时由 pi 的 jiti 加载，不受影响。
+3. 未收录上游的 `tests/`、`package-lock.json` 与构建脚本；本目录被根 `tsconfig.json` 排除（上游使用 bundler 风格的无扩展名相对导入，与根配置的 NodeNext 解析不一致），改由 `tsconfig.token-speed.json` 单独检查，`npm run typecheck` 会一并运行。运行时由 pi 的 jiti 加载，不受影响。
 4. `src/core/engine.ts` 改为 step 级 decode 统计（参考 DSH）：每次 `text_start` 记录首 token 时间，`message_end` 累加 `decodeMs` 与 provider 上报的 `usage.output`；`tpsAvg` 用 `ΣdecodeTokens / (ΣdecodeMs / 1000)`，修复多轮工具调用时"本 turn 总 token / 最后一段耗时"导致的 TPS 虚高。
 5. `src/core/events.ts`、`src/core/message-handlers.ts`、`src/index.ts` 增加 `message_end` 接线；`agent_end` 渲染后重置 step 累计。
 6. `src/core/sliding-window.ts` 在窗口内少于 2 个事件时返回 0，避免首 token 用 100ms 下限造成的假尖峰。
@@ -37,5 +37,5 @@ rsync -a --delete --exclude tests --exclude node_modules \
 ## 兼容性验证
 
 - 已在 Pi 1.4.0（npm `latest`）验证：`/tps` 与 `/tps overrides` 命令、状态栏渲染、`session_start` / `message_start` / `message_update` / `agent_end` 事件正常
-- 已按 Pi 1.6.0 的 `dist/*.d.ts` 校验：旧版 `render(): string[]` 兼容写法的类型检查通过；`pi-token-speed` 目录需用 `moduleResolution: "Bundler"` 单独检查（根配置为 NodeNext）
+- 已按 Pi 1.6.0 的 `dist/*.d.ts` 校验：保留 `render(): string[]` 返回类型并在内部复制数组，1.5 与 1.6 都能通过类型检查；`npm run typecheck` 已包含 `tsconfig.token-speed.json`（`moduleResolution: "Bundler"`）
 - CI 使用 Pi `@latest`，Node 22 / 23 / 24

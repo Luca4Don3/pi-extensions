@@ -39,7 +39,7 @@
     "typebox": "*"
   },
   "scripts": {
-    "typecheck": "node node_modules/typescript/bin/tsc --project tsconfig.json",
+    "typecheck": "node node_modules/typescript/bin/tsc --project tsconfig.json && node node_modules/typescript/bin/tsc --project tsconfig.token-speed.json",
     "test": "node --test extensions/*/tests/*.test.mjs"
   }
 }
