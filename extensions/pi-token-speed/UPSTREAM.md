@@ -20,6 +20,7 @@
 5. `src/core/events.ts`、`src/core/message-handlers.ts`、`src/index.ts` 增加 `message_end` 接线；`agent_end` 渲染后重置 step 累计。
 6. `src/core/sliding-window.ts` 在窗口内少于 2 个事件时返回 0，避免首 token 用 100ms 下限造成的假尖峰。
 7. 实时 TPS 用 1 秒滑动窗口 + tokenizer 形状的 `estimate`（单词、CJK 字符、每 3 个符号算 1 token）；窗口下限 1 秒、至少 5 个事件，抑制首 delta 和批量到达的尖峰。provider 的累计 `usage.output` 只用于 step 平均，不进实时窗口。默认 `countStrategy: "estimate"`、`useProviderTokens: false`；平均 TPS 用 step 累加的 provider output token（DSH 式）。`direct` 可在 `/tps` 菜单选择，但它统计的是 delta 数而非 token 数。
+8. 适配 Pi 1.6 的 `Component.render(): readonly string[]` 契约：`src/ui/dialog/confirm-dialog.ts`、`src/ui/dialog/input-dialog.ts`、`src/ui/color-input.ts`、`src/ui/resettable-settings-list.ts` 在读取 `container.render()` / `super.render()` 结果后先复制，再返回或改写。Pi 1.6 起 `Container` 会在子组件未变时返回同一个缓存数组，原地修改会污染渲染缓存。
 
 
 ## 同步上游
@@ -31,9 +32,10 @@ rsync -a --delete --exclude tests --exclude node_modules \
   "$UPSTREAM/src/" extensions/pi-token-speed/src/
 ```
 
-同步后检查 `git diff`，预期只保留本文件与入口文件的差异。
+同步后检查 `git diff`：除了本文件与入口文件的差异，`src/` 下应只保留上面第 4–8 条的本地改动；`src/ui/` 的 render 适配若被覆盖，需要按第 8 条重放（上游 0.13.1 仍未适配 Pi 1.6）。
 
 ## 兼容性验证
 
 - 已在 Pi 1.4.0（npm `latest`）验证：`/tps` 与 `/tps overrides` 命令、状态栏渲染、`session_start` / `message_start` / `message_update` / `agent_end` 事件正常
+- 已按 Pi 1.6.0 的 `dist/*.d.ts` 校验：旧版 `render(): string[]` 兼容写法的类型检查通过；`pi-token-speed` 目录需用 `moduleResolution: "Bundler"` 单独检查（根配置为 NodeNext）
 - CI 使用 Pi `@latest`，Node 22 / 23 / 24

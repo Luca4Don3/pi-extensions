@@ -79,7 +79,9 @@ export class InputDialog extends BaseDialog implements Component {
    * @returns An array of rendered lines.
    */
   render(width: number): string[] {
-    return this.container.render(width);
+    // pi 1.6 起 Container.render() 返回内部缓存数组（readonly）；
+    // 复制后再返回，避免调用方原地修改污染渲染缓存。
+    return [...this.container.render(width)];
   }
 
   // -- Focusable ---------------------------------------------------------------
