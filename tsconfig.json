@@ -16,7 +16,6 @@
   ],
   "exclude": [
     "extensions/**/tests/**",
-    "extensions/**/examples/**",
-    "extensions/pi-token-speed/**"
+    "extensions/**/examples/**"
   ]
 }

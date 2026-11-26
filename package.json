@@ -1,7 +1,7 @@
 {
   "name": "@luca4don3/pi-extensions",
   "version": "0.8.0-beta.1",
-  "description": "A collection of independently installable Pi extensions: subagent, chinese-prompt, opencode-fallback, net-doctor, and token-speed.",
+  "description": "A collection of independently installable Pi extensions: subagent, chinese-prompt, opencode-fallback, and net-doctor.",
   "type": "module",
   "keywords": [
     "pi-package",
@@ -9,7 +9,6 @@
     "pi-extension",
     "pi-extensions",
     "subagent",
-    "token-speed",
     "net-doctor",
     "network",
     "diagnostics"
@@ -39,7 +38,7 @@
     "typebox": "*"
   },
   "scripts": {
-    "typecheck": "node node_modules/typescript/bin/tsc --project tsconfig.json && node node_modules/typescript/bin/tsc --project tsconfig.token-speed.json",
+    "typecheck": "node node_modules/typescript/bin/tsc --project tsconfig.json",
     "test": "node --test extensions/*/tests/*.test.mjs"
   }
 }
