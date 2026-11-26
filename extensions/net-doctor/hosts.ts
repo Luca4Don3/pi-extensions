@@ -82,7 +82,7 @@ export const ROUTES: readonly HostRoute[] = [
 		edge: "cloudflare",
 		mode: "passthrough",
 		probePath: "/cdn-cgi/trace",
-		note: "由 opencode-fallback 扩展接管（含按模型固定代理），此处不重复干预。",
+		note: "默认透传。与 OpenCode Fallback 同用时，其固定代理优先于此处的 host 覆盖。",
 	},
 	{
 		host: "openrouter.ai",

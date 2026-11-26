@@ -28,15 +28,13 @@ import {
 	createDirectAgent,
 	createDirectV4Agent,
 	createProxyAgent,
-	loadUndici,
 	resolveProxyUrl,
-	type DispatcherLike,
-	type UndiciLike,
 } from "./dispatchers.ts";
 import { isActiveRoute, matchRoute, ROUTES, type HostRoute } from "./hosts.ts";
 import { probeAll, probeOnce, type ProbeMode } from "./probe.ts";
 import { formatReport, summarize, type HostReport } from "./report.ts";
-import { installRouter, type RouteDispatchers } from "./router.ts";
+import { installRouter } from "./router.ts";
+import { closeDispatchers, loadUndici, type DispatcherLike, type UndiciLike } from "./transport.ts";
 
 /** 诊断覆盖的三条路径，顺序与报告列一致。 */
 const PROBE_MODES: readonly ProbeMode[] = ["direct", "direct-v4", "proxy"];
@@ -76,29 +74,37 @@ export default async function netDoctor(pi: ExtensionAPI): Promise<void> {
 	const agentDir = getAgentDir();
 
 	/** 当前生效的路由表（注册表 + 用户覆盖）。 */
-	let routes: readonly HostRoute[] = applyOverrides(
-		ROUTES,
-		readConfig(agentDir).routes,
-	);
+	const config = readConfig(agentDir);
+	let routes: readonly HostRoute[] = applyOverrides(ROUTES, config.routes);
 
 	/** 当前配置的指纹，用于判断是否需要重新应用覆盖。 */
-	let routesKey = JSON.stringify(readConfig(agentDir).routes ?? {});
+	let routesKey = JSON.stringify(config.routes ?? {});
 
 	let undici: UndiciLike | undefined;
-	let dispatchers: RouteDispatchers | undefined;
 	let installError: string | undefined;
+	const ownedDispatchers: DispatcherLike[] = [];
+	let uninstall: (() => void) | undefined;
+	const own = (dispatcher: DispatcherLike) => {
+		ownedDispatchers.push(dispatcher);
+		return dispatcher;
+	};
 
 	try {
 		undici = loadUndici();
-		// 长生命周期的 dispatcher：这里是真实生产路径，连接复用是期望行为。
-		// 只构造一次；后续策略变更只更新路由表，不重建 Agent（否则连接池会泄漏）。
-		dispatchers = {
-			"direct-v4": createDirectV4Agent(undici),
-			direct: createDirectAgent(undici),
-			proxy: createProxyAgent(undici, proxyUrl),
+		// 配置变更只更新 routes，连接池由本次扩展实例持有。
+		const dispatchers = {
+			"direct-v4": own(createDirectV4Agent(undici)),
+			direct: own(createDirectAgent(undici)),
+			proxy: own(createProxyAgent(undici, proxyUrl)),
 		};
-		installRouter(undici, dispatchers, routes);
+		uninstall = installRouter(dispatchers, () => routes);
+		pi.on("session_shutdown", async () => {
+			uninstall?.();
+			await closeDispatchers(ownedDispatchers.splice(0), "net-doctor");
+		});
 	} catch (error) {
+		uninstall?.();
+		await closeDispatchers(ownedDispatchers.splice(0), "net-doctor");
 		// 不静默：策略没装上必须留下明确痕迹，否则用户会以为优化已生效。
 		installError = error instanceof Error ? error.message : String(error);
 		console.error(`[net-doctor] 链路策略未安装：${installError}`);
@@ -129,7 +135,6 @@ export default async function netDoctor(pi: ExtensionAPI): Promise<void> {
 			if (key !== routesKey) {
 				routesKey = key;
 				routes = applyOverrides(ROUTES, config.routes);
-				if (dispatchers !== undefined) installRouter(undici, dispatchers, routes);
 			}
 
 			if (sub === "help" || sub === "-h" || sub === "--help") {
@@ -162,7 +167,6 @@ export default async function netDoctor(pi: ExtensionAPI): Promise<void> {
 				}
 				routes = applyOverrides(ROUTES, nextConfig.routes);
 				routesKey = JSON.stringify(nextConfig.routes ?? {});
-				if (dispatchers !== undefined) installRouter(undici, dispatchers, routes);
 				ctx.ui.notify(
 					`已设置 ${host} → ${mode}（立即生效，已写入 ${configPath(agentDir)}）`,
 					"info",
@@ -177,7 +181,6 @@ export default async function netDoctor(pi: ExtensionAPI): Promise<void> {
 				}
 				routes = ROUTES;
 				routesKey = "{}";
-				if (dispatchers !== undefined) installRouter(undici, dispatchers, routes);
 				ctx.ui.notify("已清除全部覆盖，回到注册表默认策略。", "info");
 				return;
 			}
