@@ -14,7 +14,6 @@
 | Chinese Prompt | `extensions/chinese-prompt/` | `pi install ~/pi-extensions/extensions/chinese-prompt` | 注入中文强约束 system prompt，推理与输出全程简体中文 |
 | OpenCode Fallback | `extensions/opencode-fallback/` | `pi install ~/pi-extensions/extensions/opencode-fallback` | 受限及未知模型固定代理，其余模型直连优先；模型请求不重放 |
 | Net Doctor | `extensions/net-doctor/` | `pi install ~/pi-extensions/extensions/net-doctor` | 按 host 施加链路策略（直连 IPv4 / 代理），并提供 `/net-doctor` 只读诊断对照表 |
-| Token Speed | `extensions/pi-token-speed/` | `pi install ~/pi-extensions/extensions/pi-token-speed` | 状态栏实时显示 TPS / TTFT / token 统计；收录自上游 pi-token-speed（MIT），见 `UPSTREAM.md` |
 
 ## 仓库结构
 
@@ -50,12 +49,6 @@ pi-extensions/
 │   │   ├── config.ts             # 策略覆盖持久化
 │   │   ├── package.json
 │   │   └── tests/                # 离线测试
-│   └── pi-token-speed/
-│       ├── index.ts              # 上游入口转发
-│       ├── package.json
-│       ├── src/                  # 上游 0.12.0 源码（MIT）
-│       ├── LICENSE.md
-│       └── UPSTREAM.md
 ├── .github/workflows/ci.yml
 ├── tsconfig.json
 ├── package.json                  # 根 manifest：pi.extensions 声明所有插件入口
@@ -141,14 +134,14 @@ pi install git:github.com/Luca4Don3/pi-extensions
       "source": "git:github.com/Luca4Don3/pi-extensions",
       "extensions": [
         "extensions/subagent/index.ts",
-        "extensions/pi-token-speed/index.ts"
+        "extensions/net-doctor/index.ts"
       ]
     }
   ]
 }
 ```
 
-写成字符串形式会加载 manifest 声明的**全部**插件（当前为 subagent、chinese-prompt、opencode-fallback、pi-token-speed），集合会越来越大，建议一律用对象形式。
+写成字符串形式会加载 manifest 声明的**全部**插件（当前为 subagent、chinese-prompt、opencode-fallback、net-doctor），集合会越来越大，建议一律用对象形式。
 
 ```bash
 pi update git:github.com/Luca4Don3/pi-extensions
@@ -178,9 +171,9 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 ## 版本与兼容性
 
-根 `package.json` 的版本是集合版本，与各子包版本相互独立：根版本表示仓库整体发布，子包版本记录各插件自身的变更。`extensions/pi-token-speed` 的版本跟随上游收录时保持一致。具体版本号以各目录的 `package.json` 为准。
+根 `package.json` 的版本是集合版本，与各子包版本相互独立：根版本表示仓库整体发布，子包版本记录各插件自身的变更。具体版本号以各目录的 `package.json` 为准。
 
-最低支持 Pi 1.1.0，CI 使用最新稳定版（`@latest`）；`pi-token-speed` 自身要求 Pi >= 0.85.1。Node 侧要求 `>=22.19.0`（pi 1.4.0 的 engines 下限），因此 Node 20 / 21 不在支持范围，Node 22 / 24 为 LTS，Node 23 仅作非 LTS 回归。
+最低支持 Pi 1.1.0，CI 使用最新稳定版（`@latest`）。Node 侧要求 `>=22.19.0`（pi 1.4.0 的 engines 下限），因此 Node 20 / 21 不在支持范围，Node 22 / 24 为 LTS，Node 23 仅作非 LTS 回归。
 
 ---
 
@@ -400,69 +393,13 @@ cp extensions/subagent/examples/agents/*.md ~/.pi/agent/agents/
 
 ---
 
-# Token Speed
+# 已移除与已迁出的插件
 
-在状态栏实时显示模型输出的 tokens-per-second（TPS）、首 token 延迟（TTFT）与 token 统计。本目录收录自上游 [pi-token-speed](https://github.com/gsanhueza/pi-token-speed)，来源、改动与同步方式见 [`extensions/pi-token-speed/UPSTREAM.md`](extensions/pi-token-speed/UPSTREAM.md)。
+## Token Speed
 
-## 显示内容
+`extensions/pi-token-speed/` 已移除：该目录曾收录上游 [pi-token-speed](https://github.com/gsanhueza/pi-token-speed) 0.12.0，用于在状态栏实时显示 TPS / TTFT 与 token 统计，现在不再使用。收录版本、改动与上游同步方式曾记录在该目录的 `UPSTREAM.md` 中；代码与记录均保留在 Git 历史里，需要时可从历史检出。
 
-| 显示模式 | 说明 |
-| --- | --- |
-| `tps`（默认） | 只显示实时 TPS，例如 `TPS: 42.0 tok/s` |
-| `ttft` | 附加首 token 延迟 |
-| `stats` | 附加输出 token 数与耗时 |
-| `full` | 同时附加统计与 TTFT |
-
-TPS 按滑动窗口计算，默认窗口 1 秒。四档速度阈值与颜色可在 `/tps` 菜单里调整。首轮流式开始前或空闲时显示 `TPS: --`。
-
-## 命令
-
-| 命令 | 作用 |
-| --- | --- |
-| `/tps` | 打开设置菜单：显示模式、图标、阈值、颜色、滑动窗口、更新间隔 |
-| `/tps overrides` | 按 provider 维护覆盖配置 |
-
-## 配置
-
-在 `~/.pi/agent/settings.json` 的 `tokenSpeed` 段配置，全部键可选：
-
-```json
-{
-  "tokenSpeed": {
-    "display": "tps",
-    "icon": "⚡",
-    "slidingWindow": 1000,
-    "updateInterval": 0,
-    "useProviderTokens": false,
-    "countStrategy": "direct",
-    "endTpsBehavior": "average",
-    "formatDuration": false,
-    "thresholds": { "slow": 0, "medium": 15, "fast": 30, "blazing": 45 },
-    "colors": {
-      "slow": "#ff4444",
-      "medium": "#ffaa00",
-      "fast": "#00ff88",
-      "blazing": "#44ddff"
-    },
-    "providerOverrides": {
-      "anthropic": { "display": "ttft", "thresholds": { "fast": 60 } }
-    }
-  }
-}
-```
-
-- `thresholds` / `colors` / `displayColors` 按档位合并，覆盖单个档位不会清空同组其它值
-- `providerOverrides` 按模型的 provider id 匹配，未写的键回落到基础配置
-- `display`、`icon`、阈值、颜色、`updateInterval` 在 provider 切换后立即生效；`slidingWindow` 等引擎侧键在下一轮流式开始时生效
-- 无效键会在会话开始时以警告提示并回落到默认值
-
-## 说明
-
-- `src/` 与上游 0.12.0 一致，未修改逻辑；入口 `index.ts` 只做转发，使启动列表与 `pi config` 显示 `pi-extensions:pi-token-speed`
-- 该目录被根 `tsconfig.json` 排除，不参与本地与 CI 类型检查，运行时由 pi 的 jiti 加载
-- 上游同步命令见 `UPSTREAM.md`
-
-# 已迁出的插件
+## Web Search / Web Fetch
 
 以下两个插件曾在本仓库内维护，现已合并并迁移到 [dsh-web-search](https://github.com/Luca4Don3/dsh-web-search)：
 
@@ -475,7 +412,7 @@ TPS 按滑动窗口计算，默认窗口 1 秒。四档速度阈值与颜色可�
 
 ## 开发与测试
 
-以下测试覆盖仓库内自研的三个插件（`subagent`、`chinese-prompt`、`opencode-fallback`）；`pi-token-speed` 为上游收录代码，未包含其测试。
+以下测试覆盖仓库内的四个插件（`subagent`、`chinese-prompt`、`opencode-fallback`、`net-doctor`）。
 
 ```bash
 # 离线自动化测试（使用网络与密钥库假实现）
@@ -495,7 +432,7 @@ for p in pi-ai pi-agent-core pi-tui; do
 done
 ```
 
-持续集成（CI）在 Node.js 22、23 与 24 上执行，Pi 使用最新稳定版（`@latest`）以追踪上游 API 变化。Node 20 与 21 不在支持范围：pi 1.4.0 要求 Node >=22.19.0，旧版 `0.74.2` 虽支持 Node 20，但扩展使用的 `ctx.thinkingLevel`、`pi.getThinkingLevel()` 等 API 不在该版本中。类型检查覆盖扩展源码，测试及示例目录不纳入编译检查；测试由 `npm test` 单独执行。根 `tsconfig.json` 排除了 `extensions/pi-token-speed/**`，因为上游使用 bundler 风格的相对导入（含 `.ts` 扩展名），与 NodeNext 解析不一致；该目录运行时由 pi 的 jiti 加载，不受影响。持续集成成功不代表真实网络冒烟或安全审计已通过。
+持续集成（CI）在 Node.js 22、23 与 24 上执行，Pi 使用最新稳定版（`@latest`）以追踪上游 API 变化。Node 20 与 21 不在支持范围：pi 1.4.0 要求 Node >=22.19.0，旧版 `0.74.2` 虽支持 Node 20，但扩展使用的 `ctx.thinkingLevel`、`pi.getThinkingLevel()` 等 API 不在该版本中。类型检查覆盖扩展源码，测试及示例目录不纳入编译检查；测试由 `npm test` 单独执行。持续集成成功不代表真实网络冒烟或安全审计已通过。
 
 本地执行 `npm run typecheck` 前，需安装并链接与工作流一致的 `typescript@5.9.3` 和 `@types/node@22.19.19`：
 
@@ -519,4 +456,4 @@ npm run typecheck
 
 ### 第三方组件
 
-`extensions/pi-token-speed/` 收录自 [pi-token-speed](https://github.com/gsanhueza/pi-token-speed)，同样采用 MIT，版权归原作者 Gabriel Sanhueza。原始许可证见 [`extensions/pi-token-speed/LICENSE.md`](extensions/pi-token-speed/LICENSE.md)，收录版本、上游提交与改动记录见 [`UPSTREAM.md`](extensions/pi-token-speed/UPSTREAM.md)。
+本仓库不再收录第三方组件。此前收录的 `extensions/pi-token-speed/`（上游 [pi-token-speed](https://github.com/gsanhueza/pi-token-speed)，MIT，版权归 Gabriel Sanhueza）已移除，原始许可证与改动记录保留在 Git 历史中。
