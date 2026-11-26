@@ -7,7 +7,7 @@
  * 统一用 undici 测同一口径，换来的是"这三条路谁更快"可以放心比较。
  */
 
-import type { DispatcherLike, UndiciLike } from "./dispatchers.ts";
+import type { DispatcherLike, UndiciLike } from "./transport.ts";
 
 /** 参与对照的路径。名称会直接出现在报告表头。 */
 export type ProbeMode = "direct" | "direct-v4" | "proxy";

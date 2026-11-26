@@ -37,13 +37,15 @@ pi-extensions/
 │   │   └── package.json
 │   ├── opencode-fallback/
 │   │   ├── index.ts
+│   │   ├── transport.ts          # 同版的独立传输层
 │   │   ├── package.json
 │   │   └── tests/                # 离线测试
 │   ├── net-doctor/
 │   │   ├── index.ts              # 命令入口 + 策略安装
 │   │   ├── hosts.ts              # 厂商链路注册表（数据）
-│   │   ├── dispatchers.ts        # undici agent 与解析
+│   │   ├── dispatchers.ts        # 按模式创建 undici agent
 │   │   ├── router.ts             # 按 host 注入 dispatcher
+│   │   ├── transport.ts          # Pi 宿主依赖解析与共享路由注册
 │   │   ├── probe.ts              # 只读测量
 │   │   ├── report.ts             # 对照表与结论
 │   │   ├── config.ts             # 策略覆盖持久化
@@ -313,7 +315,7 @@ cp extensions/subagent/examples/agents/*.md ~/.pi/agent/agents/
 | `POST` / `PUT` / `PATCH` / `DELETE` 等非安全方法 | 任意错误都直接抛出，不重放 |
 | 连接重置、响应头超时、套接字异常、普通超时、未知错误或请求已取消 | 直接抛出，不重试 |
 
-只对 `opencode.ai` 及其子域生效；`opencode.ai.example.com` 这类相似域名不会被误判。
+OpenCode Fallback 识别 `opencode.ai` 及其子域。与 Net Doctor 同用时，按[两个扩展的路由优先级](#两个扩展的路由优先级)选择 dispatcher。
 
 代价说明：代理不可用时，上述四类模型会直接失败。这是「出口不漂移」的必然代价。
 
@@ -357,7 +359,7 @@ cp extensions/subagent/examples/agents/*.md ~/.pi/agent/agents/
 | --- | --- |
 | `/net-doctor` | 测量全部端点：直连默认 / 直连 IPv4 / 代理 |
 | `/net-doctor <过滤串>` | 只测匹配的 host 或 provider |
-| `/net-doctor set <host> <mode>` | 覆盖策略，立即生效 |
+| `/net-doctor set <host> <mode>` | 覆盖 host 策略，立即按路由优先级生效 |
 | `/net-doctor reset` | 清除全部覆盖 |
 
 `mode` 取值：`direct-v4` / `direct` / `proxy` / `passthrough`。
@@ -387,9 +389,22 @@ cp extensions/subagent/examples/agents/*.md ~/.pi/agent/agents/
 | --- | --- | --- |
 | `PI_NET_DOCTOR_PROXY` | 继承 `HTTPS_PROXY`，否则 `http://127.0.0.1:7897` | 诊断与 `proxy` 策略使用的代理 |
 
-## 与 OpenCode Fallback 的边界
+## 两个扩展的路由优先级
 
-`opencode.ai` 在注册表里是 `passthrough`，由 OpenCode Fallback 负责（它还需要按模型固定代理与正文路由）。两个扩展都包装 `globalThis.fetch`，但各自只处理自己的 host，任意加载顺序都安全。
+两个扩展启用时共用一个 `fetch` 包装器，按下表从上到下采用第一条匹配规则，加载顺序不影响结果。
+
+| 优先级 | 匹配条件 | 使用的 dispatcher |
+| --- | --- | --- |
+| 1 | OpenCode Fallback 判定请求必须固定代理，例如 `/responses`，或 `/messages` 中的受限、未知或无法识别的模型 | OpenCode Fallback 的代理（`PI_OPENCODE_PROXY`）。失败直接返回，不切换出口 |
+| 2 | Net Doctor 精确匹配 host，且生效模式为 `direct-v4`、`direct` 或 `proxy` | Net Doctor 模式对应的 dispatcher。代理使用 `PI_NET_DOCTOR_PROXY` 的配置规则。每次请求只发送一次 |
+| 3 | 其余 `opencode.ai` 或其子域的请求，且 OpenCode Fallback 已启用 | OpenCode Fallback 直连。仅无正文的安全方法遇到明确的建连前错误时，用其代理回退一次 |
+| 4 | 其余请求 | Pi 或其他扩展已有的 `fetch` 行为 |
+
+Net Doctor 对 `opencode.ai` 的默认值为 `passthrough`。`/net-doctor set opencode.ai direct-v4` 等覆盖只影响规则 2 选中的请求，且只匹配该 host。`passthrough` 和 `reset` 恢复该 host 的默认处理。两个包都可单独安装，只有启用的扩展参与路由。
+
+Pi 的 `/reload` 会先移除旧实例的策略并关闭它们的连接池，再安装当前启用的策略。在 Pi 中移除扩展后重载即可生效。最后一条策略移除时，如果包装器仍由这两个扩展持有，就恢复安装前的 `fetch`；如果后来已有其他包装器接管，则保留它，旧包装器被调用时只负责透传。
+
+两个扩展都从 Pi 宿主的安装目录加载 `undici`。以 SDK 嵌入 Pi 的宿主应提供支持 `dispatcher` 的 `fetch`，并在销毁扩展前派发 `session_shutdown`。
 
 ---
 

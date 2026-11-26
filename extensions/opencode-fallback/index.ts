@@ -1,6 +1,8 @@
-import { createRequire } from "node:module";
-import { realpathSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+	closeDispatchers, dispatchFetch, loadUndici, registerFetchPolicy,
+	type DispatcherLike, type FetchArgs, type FetchLike,
+} from "./transport.ts";
 
 const OPENCODE_HOST = "opencode.ai";
 /** 默认代理地址，指向本机常见的 HTTP 代理端口；可用 PI_OPENCODE_PROXY 覆盖。 */
@@ -10,21 +12,6 @@ const DEFAULT_OPENCODE_PROXY = "http://127.0.0.1:7897";
 export function resolveProxyUrl(): string {
 	const raw = process.env.PI_OPENCODE_PROXY;
 	return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : DEFAULT_OPENCODE_PROXY;
-}
-const FALLBACK_STATE = Symbol.for("pi.opencode-direct-fallback");
-
-type FetchLike = (input: Parameters<typeof globalThis.fetch>[0], init?: Record<string, unknown>) => Promise<Response>;
-type Dispatcher = object;
-
-interface UndiciModule {
-	Agent: new (options?: Record<string, unknown>) => Dispatcher;
-	ProxyAgent: new (proxy: string) => Dispatcher;
-}
-
-interface FallbackState {
-	originalFetch: typeof globalThis.fetch;
-	directAgent: Dispatcher;
-	proxyAgent: Dispatcher;
 }
 
 function getUrl(input: unknown): URL | undefined {
@@ -71,10 +58,6 @@ export function isConnectionFailure(error: unknown): boolean {
 		return true;
 	}
 	return false;
-}
-
-function withDispatcher(init: Record<string, unknown> | undefined, dispatcher: Dispatcher): Record<string, unknown> {
-	return { ...(init ?? {}), dispatcher };
 }
 
 export const ROUTING_BODY_MAX_BYTES = 1024 * 1024;
@@ -185,68 +168,53 @@ async function needsPinnedProxyWithRequest(input: unknown, init?: Record<string,
 
 export function createOpencodeFallbackFetch(
 	originalFetch: FetchLike,
-	directAgent: Dispatcher,
-	proxyAgent: Dispatcher,
+	directAgent: object,
+	proxyAgent: object,
+	hostDispatcher: (input: unknown) => object | undefined = () => undefined,
 ): FetchLike {
-	return async function (this: unknown, input: unknown, init?: Record<string, unknown>): Promise<Response> {
-		if (!isOpencodeRequest(input)) {
-			return Reflect.apply(originalFetch, this, [input, init]);
+	return async function (this: unknown, ...args: FetchArgs): Promise<Response> {
+		const [input, init] = args;
+		const isOpencode = isOpencodeRequest(input);
+		// 固定代理优先于 host 策略，由 OpenCode Fallback 选定代理出口。
+		if (isOpencode && await needsPinnedProxyWithRequest(input, init)) {
+			return dispatchFetch(originalFetch, this, args, proxyAgent);
 		}
 
-		// GPT / Grok / Muse / Claude：固定走代理，不尝试直连，避免出口漂移。
-		if (await needsPinnedProxyWithRequest(input, init)) {
-			return Reflect.apply(originalFetch, this, [input, withDispatcher(init, proxyAgent)]);
-		}
+		const override = hostDispatcher(input);
+		if (!isOpencode || override !== undefined) return dispatchFetch(originalFetch, this, args, override);
 
 		// 非安全方法绝不重放；底层错误无法证明模型请求尚未发出。
 		const method = String(init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
 		const reusable = init?.body == null && (!(input instanceof Request) || (!input.body && !input.bodyUsed));
 		const canRetry = ["GET", "HEAD", "OPTIONS"].includes(method) && reusable;
 		try {
-			return await Reflect.apply(originalFetch, this, [input, withDispatcher(init, directAgent)]);
+			return await dispatchFetch(originalFetch, this, args, directAgent);
 		} catch (error) {
 			if (!canRetry || isAborted(input, init) || (error instanceof Error && error.name === "AbortError") || !isConnectionFailure(error)) throw error;
-			return Reflect.apply(originalFetch, this, [input, withDispatcher(init, proxyAgent)]);
+			return dispatchFetch(originalFetch, this, args, proxyAgent);
 		}
 	};
 }
 
-function loadUndici(): UndiciModule {
-	// bin/pi is a symlink (e.g. nvm); module resolution must start from the
-	// real location of pi's installation, where its own undici dependency lives.
-	const candidates = [process.argv[1], process.execPath];
-	for (const entry of candidates) {
-		if (!entry) continue;
-		let base = entry;
-		try {
-			base = realpathSync(entry);
-		} catch {
-			// keep entry as-is
-		}
-		try {
-			return createRequire(base)("undici") as UndiciModule;
-		} catch {
-			// try next candidate
-		}
-	}
-	throw new Error("opencode-direct-fallback: cannot locate undici (is pi installed with its dependencies?)");
-}
-
-function installFallback(): void {
-	const globalState = globalThis as unknown as Record<PropertyKey, unknown>;
-	if (globalState[FALLBACK_STATE]) return;
-
+export default async function opencodeDirectFallback(pi: ExtensionAPI): Promise<void> {
 	const undici = loadUndici();
-	const directAgent = new undici.Agent({
-		connect: { timeout: 10_000 },
-	});
-	const proxyAgent = new undici.ProxyAgent(resolveProxyUrl());
-	const originalFetch = globalThis.fetch;
-	const wrappedFetch = createOpencodeFallbackFetch(originalFetch.bind(globalThis), directAgent, proxyAgent);
-	globalThis.fetch = wrappedFetch as typeof globalThis.fetch;
-	globalState[FALLBACK_STATE] = { originalFetch, directAgent, proxyAgent } satisfies FallbackState;
-}
-
-export default function opencodeDirectFallback(_pi: ExtensionAPI): void {
-	installFallback();
+	const ownedDispatchers: DispatcherLike[] = [];
+	let uninstall: (() => void) | undefined;
+	try {
+		const directAgent = new undici.Agent({ connect: { timeout: 10_000 } });
+		ownedDispatchers.push(directAgent);
+		const proxyAgent = new undici.ProxyAgent(resolveProxyUrl());
+		ownedDispatchers.push(proxyAgent);
+		uninstall = registerFetchPolicy({
+			opencodeFetch: (base, hostDispatcher) => createOpencodeFallbackFetch(base, directAgent, proxyAgent, hostDispatcher),
+		});
+		pi.on("session_shutdown", async () => {
+			uninstall?.();
+			await closeDispatchers(ownedDispatchers.splice(0), "opencode-fallback");
+		});
+	} catch (error) {
+		uninstall?.();
+		await closeDispatchers(ownedDispatchers.splice(0), "opencode-fallback");
+		throw error;
+	}
 }
