@@ -59,6 +59,8 @@ process.env[TRUST_ENV] = 'true';
 after(() => {
 	if (previousTrust === undefined) delete process.env[TRUST_ENV];
 	else process.env[TRUST_ENV] = previousTrust;
+	// fixture 目录含 spawn 出的子进程产物，跑完必须回收，否则 .temp 会持续累积。
+	fs.rmSync(dir, { recursive: true, force: true });
 });
 const base={agentScope:'project',confirmProjectAgents:false};
 const ctx={cwd:dir,hasUI:false};
