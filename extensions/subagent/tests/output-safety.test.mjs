@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
@@ -12,6 +12,8 @@ const { LineBuffer, TailBuffer, MessageBuffer, ToolIdBuffer, OUTPUT_LIMITS: L } 
 const root = resolve(".temp");
 mkdirSync(root, { recursive: true });
 const dir = mkdtempSync(join(root, "subagent-safety-"));
+// fixture 目录含 spawn 出的子进程产物，跑完必须回收，否则 .temp 会持续累积。
+after(() => rmSync(dir, { recursive: true, force: true }));
 
 function child(code) { return spawn(process.execPath, ["-e", code], { stdio: ["ignore", "pipe", "pipe"] }); }
 
