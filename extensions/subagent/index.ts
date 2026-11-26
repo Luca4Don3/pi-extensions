@@ -57,10 +57,10 @@ function buildSubagentOutputPolicy(maxOutputChars: number): string {
 	return [
 		"",
 		"## Subagent output policy",
-		`- Return a compact handoff summary. Target: ${maxOutputChars} characters for the main output. If more detail is needed, structure it clearly.`,
-		"- Use bullets or compact JSON for clarity. Focus on: result, changed/relevant files, blockers, verification, and next action.",
+		`- Return a compact handoff summary. Target: ${maxOutputChars} characters for the complete reply, including JSON syntax and paths. Exceeding this limit truncates the handoff.`,
+		"- Preserve the output format required by the task or agent (for example, a valid JSON object). Focus on: result, changed/relevant files, blockers, verification, and next action.",
 		"- Cite file paths, symbols, and line ranges to describe code — keeps output compact and actionable.",
-		"- When details are large, provide a short index and offer to supply full details on request.",
+		"- When details will not fit, cite sources or, only when authorized, save a report and return its path. Never hide blockers or verification failures to meet the budget.",
 		"",
 		"## 语言规则（最高优先级）",
 		"- 所有思考和输出全部使用简体中文。代码、CLI 命令、文件路径、技术术语保持原样。",
@@ -293,7 +293,7 @@ async function runSingleAgent(
 
 	try {
 		if (signal?.aborted) throw new Error("Subagent was aborted");
-		const boundedSystemPrompt = `${agent.systemPrompt.trim()}${buildSubagentOutputPolicy(DEFAULT_MAX_OUTPUT_CHARS)}`;
+		const boundedSystemPrompt = `${agent.systemPrompt.trim()}${buildSubagentOutputPolicy(maxOutputChars)}`;
 		if (boundedSystemPrompt.trim()) {
 			const tmp = await writePromptToTempFile(agent.name, boundedSystemPrompt);
 			tmpPromptDir = tmp.dir;
@@ -541,11 +541,16 @@ const SubagentParams = Type.Object({
 			default: true,
 		}),
 	),
+	// No schema defaults: an omitted override must preserve per-agent configuration.
 	maxOutputChars: Type.Optional(
-		Type.Number({ description: "Max characters returned to the main agent. Default: 800.", default: 800 }),
+		Type.Number({
+			description: `Override the max characters returned per agent. Omit to use the agent configuration, falling back to ${DEFAULT_MAX_OUTPUT_CHARS}.`,
+		}),
 	),
 	maxPreviousChars: Type.Optional(
-		Type.Number({ description: "Max characters passed between chain steps. Default: 1200.", default: 1200 }),
+		Type.Number({
+			description: `Override the max characters passed between chain steps. Omit to use the previous agent configuration, falling back to ${DEFAULT_MAX_PREVIOUS_CHARS}.`,
+		}),
 	),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process (single mode)" })),
 	model: Type.Optional(
