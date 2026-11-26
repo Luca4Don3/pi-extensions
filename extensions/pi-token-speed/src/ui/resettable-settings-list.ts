@@ -159,7 +159,13 @@ export class ResettableSettingsList extends SettingsList {
    * @returns An array of rendered text lines.
    */
   override render(width: number): string[] {
-    // pi 1.6 起子菜单可能返回 Container 的缓存数组（readonly）；
+    // 子菜单/弹窗打开时 super.render() 直接透传其输出，末行是弹窗边框而
+    // 不是列表提示行，改写会吃掉边框；这也与 handleInput 里 hasOpenSubmenu()
+    // 的「不在子菜单/弹窗期间介入」判据保持一致。pi 1.6 起父类返回 readonly
+    // 缓存数组，透传时同样复制，避免把可写引用交给调用方。
+    if (this.hasOpenSubmenu()) return [...super.render(width)];
+
+    // pi 1.6 起父类可能返回 Container 的缓存数组（readonly）；
     // 复制后再改写提示行，避免污染渲染缓存。
     const lines = [...super.render(width)];
     const last = lines[lines.length - 1];
