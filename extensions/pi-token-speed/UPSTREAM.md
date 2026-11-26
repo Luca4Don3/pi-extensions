@@ -21,6 +21,7 @@
 6. `src/core/sliding-window.ts` 在窗口内少于 2 个事件时返回 0，避免首 token 用 100ms 下限造成的假尖峰。
 7. 实时 TPS 用 1 秒滑动窗口 + tokenizer 形状的 `estimate`（单词、CJK 字符、每 3 个符号算 1 token）；窗口下限 1 秒、至少 5 个事件，抑制首 delta 和批量到达的尖峰。provider 的累计 `usage.output` 只用于 step 平均，不进实时窗口。默认 `countStrategy: "estimate"`、`useProviderTokens: false`；平均 TPS 用 step 累加的 provider output token（DSH 式）。`direct` 可在 `/tps` 菜单选择，但它统计的是 delta 数而非 token 数。
 8. 适配 Pi 1.6 的 `Component.render(): readonly string[]` 契约：`src/ui/dialog/confirm-dialog.ts`、`src/ui/dialog/input-dialog.ts`、`src/ui/color-input.ts`、`src/ui/resettable-settings-list.ts` 在读取 `container.render()` / `super.render()` 结果后先复制，再返回或改写。Pi 1.6 起 `Container` 会在子组件未变时返回同一个缓存数组，原地修改会污染渲染缓存。
+   `src/ui/resettable-settings-list.ts` 的 `render()` 另需一处守卫：子菜单/弹窗打开时 `super.render()` 直接返回弹窗的行，末行是弹窗边框而非列表提示行，必须原样透传，否则空列表的添加快捷键提示会覆盖边框。
 
 
 ## 同步上游
