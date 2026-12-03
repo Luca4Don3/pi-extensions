@@ -32,8 +32,10 @@ import { describeSpawnFailure } from "./spawn-failure.js";
 import {
 	accumulateUsage,
 	aggregateUsage,
+	buildUsageRecord,
 	createUsageStats,
 	formatUsageStats,
+	type SubagentUsageRecord,
 	type UsageStats,
 } from "./usage.js";
 
@@ -229,6 +231,9 @@ function getPiInvocation(args: string[]): { command: string; args: string[] } {
 
 type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => void;
 
+/** Pi 1.8.0+ 的用量上报入口；旧版宿主没有 `pi.appendUsage`，不会提供回调。 */
+type RecordUsage = (record: SubagentUsageRecord) => void;
+
 async function runSingleAgent(
 	defaultCwd: string,
 	agents: AgentConfig[],
@@ -242,6 +247,8 @@ async function runSingleAgent(
 	/** 本地定制：本任务的模型与思考等级，由调用前统一解析并校验。 */
 	modelConfig: ResolvedModelConfig,
 	maxOutputChars = DEFAULT_MAX_OUTPUT_CHARS,
+	/** 把每条 assistant 消息的用量上报给父会话；旧版 Pi 不传。 */
+	recordUsage?: RecordUsage,
 ): Promise<SingleResult> {
 	const agent = agents.find((a) => a.name === agentName);
 
@@ -367,6 +374,10 @@ async function runSingleAgent(
 
 					if (msg.role === "assistant") {
 						accumulateUsage(currentResult.usage, msg.usage);
+						// 逐条上报，父会话统计与子进程实际产生的每条响应一一对应；中断或失败前
+						// 已返回的消息同样计入，避免成本漏报。
+						const usageRecord = buildUsageRecord(agentName, msg);
+						if (usageRecord) recordUsage?.(usageRecord);
 						if (!currentResult.model && msg.model) currentResult.model = msg.model;
 						if (msg.stopReason) currentResult.stopReason = msg.stopReason;
 						if (msg.errorMessage) currentResult.errorMessage = msg.errorMessage;
@@ -636,6 +647,11 @@ export default function (pi: ExtensionAPI) {
 					results: results.map((r) => compactResultForDetails(r, getResultOutputLimit(r))),
 				});
 
+			// Pi 1.8.0+ 提供 appendUsage：子代理用量计入父会话 footer 与会话成本统计。
+			// 旧版宿主没有该方法，保持“仅展示在工具详情中”的行为。
+			const recordUsage: RecordUsage | undefined =
+				typeof pi.appendUsage === "function" ? (record) => pi.appendUsage(record) : undefined;
+
 			// 信任边界：环境配置非法在使用前显式失败，不回显原值。
 			let hostTrustsProjectAgents = false;
 			try {
@@ -767,6 +783,7 @@ export default function (pi: ExtensionAPI) {
 						makeDetails("chain"),
 						modelConfigs[i],
 						stepOutputLimit,
+						recordUsage,
 					);
 					results.push(result);
 
@@ -855,6 +872,7 @@ export default function (pi: ExtensionAPI) {
 							makeDetails("parallel"),
 							modelConfigs[index],
 							getAgentOutputLimit(t.agent),
+							recordUsage,
 						);
 						allResults[index] = result;
 						emitParallelUpdate();
@@ -909,6 +927,7 @@ export default function (pi: ExtensionAPI) {
 					makeDetails("single"),
 					modelConfigs[0],
 					getAgentOutputLimit(params.agent),
+					recordUsage,
 				);
 				const isError = result.exitCode !== 0 || result.stopReason === "error" || result.stopReason === "aborted";
 				if (isError) {
