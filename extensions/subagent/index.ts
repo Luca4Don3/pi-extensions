@@ -25,7 +25,7 @@ import { Type } from "typebox";
 import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.js";
 import { type ResolvedModelConfig, resolveModelConfig, THINKING_LEVELS } from "./model-config.js";
 import { waitForProcess } from "./process-lifecycle.js";
-import { getFinalOutput } from "./message-output.js";
+import { getFinalOutput, hasTextOutput } from "./message-output.js";
 import { mapWithConcurrencyLimit } from "./concurrency.js";
 import { LineBuffer, TailBuffer, MessageBuffer, ToolIdBuffer } from "./output-buffer.js";
 import { describeSpawnFailure } from "./spawn-failure.js";
@@ -44,6 +44,10 @@ const MAX_CONCURRENCY = 4;
 const COLLAPSED_ITEM_COUNT = 10;
 const DEFAULT_MAX_OUTPUT_CHARS = 3000;
 const DEFAULT_MAX_PREVIOUS_CHARS = 2400;
+/** 子代理默认超时：与主流实现保持同量级，避免卡住主会话。 */
+const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
+const MIN_TIMEOUT_MS = 1000;
+const MAX_TIMEOUT_MS = 60 * 60 * 1000;
 
 function compactText(text: string, maxChars = DEFAULT_MAX_OUTPUT_CHARS, label = "output"): string {
 	const normalized = text.trim();
@@ -69,6 +73,12 @@ function buildSubagentOutputPolicy(maxOutputChars: number): string {
 		"- JSON 字段名（如 status/summary/changed）可用英文，字段值中的描述性文本使用中文。",
 		"- 保持纯中文正文风格，中英混杂时立即回到中文。",
 	].join("\n");
+}
+
+function formatDuration(ms: number): string {
+	if (ms % 60000 === 0) return `${ms / 60000} 分钟`;
+	if (ms % 1000 === 0) return `${ms / 1000} 秒`;
+	return `${ms} 毫秒`;
 }
 
 function formatToolCall(
@@ -234,6 +244,28 @@ type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => void;
 /** Pi 1.8.0+ 的用量上报入口；旧版宿主没有 `pi.appendUsage`，不会提供回调。 */
 type RecordUsage = (record: SubagentUsageRecord) => void;
 
+/** 一次子代理运行的运行时控制项。 */
+interface RunControls {
+	/** 把 assistant 消息的用量上报给父会话；旧版 Pi 不传。 */
+	recordUsage?: RecordUsage;
+	/** 单任务超时毫秒数。 */
+	timeoutMs?: number;
+}
+
+/**
+ * 失败结果：非零退出、已知失败停止原因，或空回答。
+ * `timeout` 与 `empty` 由 runSingleAgent 在收尾时标注。
+ */
+function isFailedResult(result: SingleResult): boolean {
+	return (
+		result.exitCode !== 0 ||
+		result.stopReason === "error" ||
+		result.stopReason === "aborted" ||
+		result.stopReason === "timeout" ||
+		result.stopReason === "empty"
+	);
+}
+
 async function runSingleAgent(
 	defaultCwd: string,
 	agents: AgentConfig[],
@@ -247,9 +279,9 @@ async function runSingleAgent(
 	/** 本地定制：本任务的模型与思考等级，由调用前统一解析并校验。 */
 	modelConfig: ResolvedModelConfig,
 	maxOutputChars = DEFAULT_MAX_OUTPUT_CHARS,
-	/** 把每条 assistant 消息的用量上报给父会话；旧版 Pi 不传。 */
-	recordUsage?: RecordUsage,
+	controls: RunControls = {},
 ): Promise<SingleResult> {
+	const { recordUsage, timeoutMs = DEFAULT_TIMEOUT_MS } = controls;
 	const agent = agents.find((a) => a.name === agentName);
 
 	if (!agent) {
@@ -309,14 +341,28 @@ async function runSingleAgent(
 		}
 
 		if (signal?.aborted) throw new Error("Subagent was aborted");
-		args.push(`Task: ${task}`);
+		let timedOut = false;
 		const exitCode = await new Promise<number>((resolve, reject) => {
 			const invocation = getPiInvocation(args);
 			const proc = spawn(invocation.command, invocation.args, {
 				cwd: cwd ?? defaultCwd,
 				shell: false,
-				stdio: ["ignore", "pipe", "pipe"],
+				stdio: ["pipe", "pipe", "pipe"],
 			});
+			// 任务经 stdin 传入：不占用命令行参数长度上限，也不出现在进程列表里。
+			// 子进程提前退出时写入会产生 EPIPE，退出码与 stderr 才是权威结果。
+			proc.stdin?.on("error", () => {});
+			proc.stdin?.end(`Task: ${task}`);
+
+			const timeoutController = new AbortController();
+			const timeoutTimer = setTimeout(() => {
+				timedOut = true;
+				currentResult.stopReason = "timeout";
+				currentResult.errorMessage = `子代理超过 ${formatDuration(timeoutMs)}未完成，已终止`;
+				timeoutController.abort();
+			}, timeoutMs);
+			const clearTimeoutTimer = () => clearTimeout(timeoutTimer);
+
 			const outputAbort = new AbortController();
 			let outputFailed = false;
 			let callbackFailed = false;
@@ -379,8 +425,11 @@ async function runSingleAgent(
 						const usageRecord = buildUsageRecord(agentName, msg);
 						if (usageRecord) recordUsage?.(usageRecord);
 						if (!currentResult.model && msg.model) currentResult.model = msg.model;
-						if (msg.stopReason) currentResult.stopReason = msg.stopReason;
-						if (msg.errorMessage) currentResult.errorMessage = msg.errorMessage;
+						// 超时后保留超时原因，避免被终止前的最后一条消息覆盖。
+						if (msg.stopReason && currentResult.stopReason !== "timeout")
+							currentResult.stopReason = msg.stopReason;
+						if (msg.errorMessage && currentResult.stopReason !== "timeout")
+							currentResult.errorMessage = msg.errorMessage;
 					}
 					syncLimits();
 					emitUpdate();
@@ -417,20 +466,28 @@ async function runSingleAgent(
 				syncLimits();
 			}));
 
-			waitForProcess(proc, signal ? AbortSignal.any([signal, outputAbort.signal]) : outputAbort.signal, () => {
+			const abortSignal = signal
+				? AbortSignal.any([signal, outputAbort.signal, timeoutController.signal])
+				: AbortSignal.any([outputAbort.signal, timeoutController.signal]);
+			waitForProcess(proc, abortSignal, () => {
 				// 关闭后的尾行回调同样保留首错，但无需再取消已关闭的进程。
 				guardOutput(() => lines.end(), false);
 				stderr.end();
 				syncLimits();
 			}, (diagnostic) => {
+				// 超时原因优先：子进程被终止后的诊断不覆盖它。
+				if (currentResult.stopReason === "timeout") return;
 				if (diagnostic.includes("输出不完整")) currentResult.outputTruncated = true;
 				currentResult.errorMessage = currentResult.errorMessage
 					? `${currentResult.errorMessage}\n${diagnostic}` : diagnostic;
 			}).then((code) => {
+				clearTimeoutTimer();
 				if (callbackFailed) reject(firstCallbackError);
-				else resolve(outputFailed ? 1 : code);
+				else resolve(timedOut ? 124 : outputFailed ? 1 : code);
 			}, (error) => {
-				if (callbackFailed) reject(firstCallbackError);
+				clearTimeoutTimer();
+				if (timedOut) resolve(124);
+				else if (callbackFailed) reject(firstCallbackError);
 				else if (outputFailed && !signal?.aborted) resolve(1);
 				else reject(error);
 			});
@@ -449,11 +506,18 @@ async function runSingleAgent(
 		if (currentResult.spawnError !== undefined) {
 			throw new Error(`子 agent 进程启动失败：${currentResult.spawnError}`);
 		}
+		// 成功退出但没有任何文本：视为失败，避免空回答被当成已完成。
+		if (currentResult.exitCode === 0 && !hasTextOutput(currentResult.messages)) {
+			currentResult.stopReason = "empty";
+			currentResult.errorMessage = currentResult.errorMessage || "子代理未返回任何文本输出";
+		}
 		return currentResult;
 	} catch (error) {
 		currentResult.exitCode = 1;
-		currentResult.stopReason = signal?.aborted ? "aborted" : "error";
-		currentResult.errorMessage = signal?.aborted ? "子任务已取消" : "子任务执行异常，请检查启动配置与工作目录";
+		if (currentResult.stopReason !== "timeout") {
+			currentResult.stopReason = signal?.aborted ? "aborted" : "error";
+			currentResult.errorMessage = signal?.aborted ? "子任务已取消" : "子任务执行异常，请检查启动配置与工作目录";
+		}
 		currentResult.spawnError = undefined;
 		try {
 			emitUpdate();
@@ -563,6 +627,13 @@ const SubagentParams = Type.Object({
 			description: `Override the max characters passed between chain steps. Omit to use the previous agent configuration, falling back to ${DEFAULT_MAX_PREVIOUS_CHARS}.`,
 		}),
 	),
+	timeoutMs: Type.Optional(
+		Type.Number({
+			minimum: MIN_TIMEOUT_MS,
+			maximum: MAX_TIMEOUT_MS,
+			description: `单次子代理的超时毫秒数（所有模式共用），范围 ${MIN_TIMEOUT_MS}–${MAX_TIMEOUT_MS}；省略时 ${formatDuration(DEFAULT_TIMEOUT_MS)}。`,
+		}),
+	),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process (single mode)" })),
 	model: Type.Optional(
 		Type.String({
@@ -620,6 +691,10 @@ export default function (pi: ExtensionAPI) {
 				400,
 				Math.min(16000, Math.floor(requestedMaxPreviousChars ?? DEFAULT_MAX_PREVIOUS_CHARS)),
 			);
+			const requestedTimeout = params.timeoutMs;
+			const timeoutMs = Number.isFinite(requestedTimeout)
+				? Math.max(MIN_TIMEOUT_MS, Math.min(MAX_TIMEOUT_MS, Math.floor(requestedTimeout as number)))
+				: DEFAULT_TIMEOUT_MS;
 			const getAgentOutputLimit = (agentName: string) => {
 				const configured = agents.find((a) => a.name === agentName)?.maxOutputChars;
 				return Math.max(200, Math.min(12000, Math.floor(requestedMaxOutputChars ?? configured ?? maxOutputChars)));
@@ -783,12 +858,11 @@ export default function (pi: ExtensionAPI) {
 						makeDetails("chain"),
 						modelConfigs[i],
 						stepOutputLimit,
-						recordUsage,
+						{ recordUsage, timeoutMs },
 					);
 					results.push(result);
 
-					const isError =
-						result.exitCode !== 0 || result.stopReason === "error" || result.stopReason === "aborted";
+					const isError = isFailedResult(result);
 					if (isError) {
 						const errorMsg =
 							result.errorMessage || result.stderr || getFinalOutput(result.messages) || "(无输出)";
@@ -872,7 +946,7 @@ export default function (pi: ExtensionAPI) {
 							makeDetails("parallel"),
 							modelConfigs[index],
 							getAgentOutputLimit(t.agent),
-							recordUsage,
+							{ recordUsage, timeoutMs },
 						);
 						allResults[index] = result;
 						emitParallelUpdate();
@@ -895,7 +969,7 @@ export default function (pi: ExtensionAPI) {
 				}
 
 				// 普通非零结果不触发共享取消，但总体仍必须标记失败。
-				const succeeded = (r: SingleResult) => r.exitCode === 0 && r.stopReason !== "error" && r.stopReason !== "aborted";
+				const succeeded = (r: SingleResult) => !isFailedResult(r);
 				const successCount = results.filter(succeeded).length;
 				const summaries = results.map((r) => {
 					const output = getFinalOutput(r.messages);
@@ -927,9 +1001,9 @@ export default function (pi: ExtensionAPI) {
 					makeDetails("single"),
 					modelConfigs[0],
 					getAgentOutputLimit(params.agent),
-					recordUsage,
+					{ recordUsage, timeoutMs },
 				);
-				const isError = result.exitCode !== 0 || result.stopReason === "error" || result.stopReason === "aborted";
+				const isError = isFailedResult(result);
 				if (isError) {
 					const errorMsg =
 						result.errorMessage || result.stderr || getFinalOutput(result.messages) || "(no output)";
@@ -1023,7 +1097,7 @@ export default function (pi: ExtensionAPI) {
 
 			if (details.mode === "single" && details.results.length === 1) {
 				const r = details.results[0];
-				const isError = r.exitCode !== 0 || r.stopReason === "error" || r.stopReason === "aborted";
+				const isError = isFailedResult(r);
 				const icon = isError ? theme.fg("error", "✗") : theme.fg("success", "✓");
 				const displayItems = getDisplayItems(r.messages);
 				const finalOutput = getFinalOutput(r.messages);

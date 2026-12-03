@@ -24,15 +24,19 @@ for (const [name, limit] of [["short", 1200], ["long", 1500], ["default", undefi
 const script = join(dir, "inspect-prompt.cjs");
 fs.writeFileSync(script, [
 	"const fs = require('node:fs');",
+	"let input = '';",
+	"process.stdin.on('data', (chunk) => { input += chunk; });",
+	"process.stdin.on('end', () => {",
 	"const promptPath = process.argv[process.argv.indexOf('--append-system-prompt') + 1];",
 	"const prompt = fs.readFileSync(promptPath, 'utf8');",
 	"const match = prompt.match(/Target: (\\d+) characters/);",
 	"if (!match) throw new Error('Missing output policy budget');",
 	"const budget = Number(match[1]);",
-	"const task = process.argv.at(-1);",
+	"const task = input;",
 	"const previous = task.includes('PREVIOUS:') ? JSON.parse(task.split('PREVIOUS:')[1]) : null;",
 	"const text = task.includes('oversize') ? 'budget=' + budget + ':' + 'x'.repeat(budget + 100) : JSON.stringify({budget, previousBudget: previous?.budget ?? null});",
 	"console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text}],usage:{input:1,output:1},stopReason:'stop'}}));",
+	"});",
 ].join("\n"));
 const previousScript = process.argv[1];
 const previousTrust = process.env.PI_SUBAGENT_TRUST_PROJECT_AGENTS;

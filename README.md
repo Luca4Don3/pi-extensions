@@ -185,7 +185,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 ## 工作方式
 
-每次调用会 **spawn 一个独立的 `pi` 进程**（`--mode json -p --no-session --no-skills --no-prompt-templates`），解析其 JSON 事件流，把子 agent 的输出压缩后回传主上下文。子 agent 的中间过程不会进入你的上下文。
+每次调用会 **spawn 一个独立的 `pi` 进程**（`--mode json -p --no-session --no-skills --no-prompt-templates`），任务文本经 stdin 传入而不是命令行参数，避免超长任务触发系统参数长度上限，也不会出现在进程列表里。解析其 JSON 事件流后，把子 agent 的输出压缩后回传主上下文。子 agent 的中间过程不会进入你的上下文。
 
 三种模式：
 
@@ -206,7 +206,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 ] }
 ```
 
-其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`maxOutputChars`、`maxPreviousChars`、`cwd`、`model`、`thinking`。
+其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`cwd`、`model`、`thinking`。
 
 模型与思考等级：`model` 接受 `provider/id`，可带 `:thinking` 后缀，用于覆盖本次调用的模型；`thinking` 按任务指定思考等级，优先于模型后缀。两者都可以放在 single 顶层、`tasks[]` 或 `chain[]` 的每一项里。省略时继承主会话模型，思考等级按角色取保守默认（侦查 `low`，其他 `medium`），且任何取值都不得超过主会话当前等级；越界会在启动子进程前显式失败，不会等到链式执行中途才报错。
 
@@ -223,6 +223,8 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 授权值校验发生在启动任何子进程之前，因此“参数模式错误 + 授权值非法”同时出现时会先报配置错误；调用方应先修正环境变量。
 
 执行期固定上限：标准输出单行 1 MiB、标准错误尾部 64 KiB、消息缓存 256 条且总计 2 MiB、工具去重标识 1024 个且单个不超过 4 KiB。缓存淘汰会在结果详情中标记；单行或去重超限会停止进程并明确失败，用量可能不完整。正常退出码为零才视为成功；信号退出记录信号并判为失败。进程退出后只允许排空管道 1 秒，逾期关闭本地管道并报告输出不完整，不将其视为成功。
+
+超时与空回答：每次调用默认 30 分钟超时，可用 `timeoutMs` 覆盖（范围 1 秒到 60 分钟，所有模式共用）。超时会依次发送 SIGTERM/SIGKILL，并以退出码 124、`stopReason: "timeout"` 判为失败。子进程正常退出但没有任何文本输出时同样判为失败（`stopReason: "empty"`），避免空回答被当成完成；只有思考块或工具调用的回答不算输出。
 
 最终摘要、结果详情和链式上下文合并最后一条含文本的助手消息中的全部合法文本块，忽略思考及工具调用块，再按输出长度限制压缩。
 

@@ -9,3 +9,8 @@ export function getFinalOutput(messages: Message[]): string {
 	}
 	return "";
 }
+
+/** 结果是否有可交付文本；只有思考块或工具调用的回答不算完成。 */
+export function hasTextOutput(messages: Message[]): boolean {
+	return getFinalOutput(messages).trim().length > 0;
+}
