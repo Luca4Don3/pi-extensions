@@ -8,6 +8,13 @@ import { formatUsageStats, type UsageStats } from "./usage.js";
 export const ARTIFACT_THRESHOLD_BYTES = 20 * 1024;
 /** 落盘内容的硬上限，防止超大输出耗尽磁盘。 */
 export const MAX_ARTIFACT_BYTES = 1024 * 1024;
+/** 落盘文件的保留时长：超过该年龄的文件在启动时清理。 */
+export const ARTIFACT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** 落盘根目录；可用 PI_SUBAGENT_ARTIFACT_DIR 覆盖（主要用于测试与自定义位置）。 */
+export function artifactRoot(): string {
+	return process.env.PI_SUBAGENT_ARTIFACT_DIR?.trim() || path.join(os.tmpdir(), "pi-subagent-outputs");
+}
 
 export interface ArtifactInput {
 	sessionId: string;
@@ -34,7 +41,7 @@ function safeSegment(value: string, fallback = "unknown"): string {
 
 /** 结果落盘目录：系统临时目录下的会话级子目录。 */
 export function artifactDirectory(sessionId: string): string {
-	return path.join(os.tmpdir(), "pi-subagent-outputs", safeSegment(sessionId, "session"));
+	return path.join(artifactRoot(), safeSegment(sessionId, "session"));
 }
 
 /** 输出是否达到落盘阈值（按 UTF-8 字节数）。 */
@@ -78,4 +85,57 @@ export async function writeArtifact(input: ArtifactInput): Promise<ArtifactResul
 	const filePath = path.join(dir, `${Date.now()}-${safeSegment(input.agent)}-${randomUUID().slice(0, 8)}.md`);
 	await fs.promises.writeFile(filePath, content, { encoding: "utf8", mode: 0o600 });
 	return { path: filePath, bytes: Buffer.byteLength(content, "utf8"), truncated };
+}
+
+/**
+ * 清理过期结果文件，并在目录变空时删除它。
+ * 默认在扩展加载时调用一次；任何错误都被忽略，不影响主流程。
+ */
+export async function cleanupArtifacts(
+	options: { root?: string; maxAgeMs?: number; now?: number } = {},
+): Promise<number> {
+	const root = options.root ?? artifactRoot();
+	const maxAgeMs = options.maxAgeMs ?? ARTIFACT_MAX_AGE_MS;
+	const now = options.now ?? Date.now();
+	let removed = 0;
+	let entries: fs.Dirent[];
+	try {
+		entries = await fs.promises.readdir(root, { withFileTypes: true });
+	} catch {
+		return 0;
+	}
+	for (const entry of entries) {
+		if (!entry.isDirectory()) continue;
+		const dir = path.join(root, entry.name);
+		let files: string[];
+		try {
+			files = await fs.promises.readdir(dir);
+		} catch {
+			continue;
+		}
+		let remaining = 0;
+		for (const file of files) {
+			const filePath = path.join(dir, file);
+			try {
+				const stat = await fs.promises.stat(filePath);
+				if (!stat.isFile()) continue;
+				if (now - stat.mtimeMs > maxAgeMs) {
+					await fs.promises.unlink(filePath);
+					removed++;
+				} else {
+					remaining++;
+				}
+			} catch {
+				// 并发清理或权限问题：跳过该文件。
+			}
+		}
+		if (remaining === 0) {
+			try {
+				await fs.promises.rmdir(dir);
+			} catch {
+				// 目录非空或被并发占用：保留。
+			}
+		}
+	}
+	return removed;
 }
