@@ -15,6 +15,8 @@ export interface AgentConfig {
 	model?: string;
 	maxOutputChars?: number;
 	maxPreviousChars?: number;
+	/** 子代理可继续派发的 agent 白名单；未设置时不限制。 */
+	allowedSubagents?: string[];
 	systemPrompt: string;
 	source: "user" | "project";
 	filePath: string;
@@ -64,6 +66,12 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 
 		const maxOutputChars = Number(frontmatter.maxOutputChars);
 		const maxPreviousChars = Number(frontmatter.maxPreviousChars);
+		// 兼容两种常见键名：allowed_subagents 与 subagent_agents。
+		const allowedRaw = frontmatter.allowed_subagents ?? frontmatter.subagent_agents;
+		const allowedSubagents = allowedRaw
+			?.split(",")
+			.map((name: string) => name.trim())
+			.filter(Boolean);
 
 		agents.push({
 			name: frontmatter.name,
@@ -72,6 +80,8 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			model: frontmatter.model,
 			maxOutputChars: Number.isFinite(maxOutputChars) && maxOutputChars > 0 ? maxOutputChars : undefined,
 			maxPreviousChars: Number.isFinite(maxPreviousChars) && maxPreviousChars > 0 ? maxPreviousChars : undefined,
+			allowedSubagents:
+				allowedSubagents && allowedSubagents.length > 0 ? allowedSubagents : undefined,
 			systemPrompt: body,
 			source,
 			filePath,

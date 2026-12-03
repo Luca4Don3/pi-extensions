@@ -16,6 +16,7 @@ const {
 	ARTIFACT_THRESHOLD_BYTES,
 	MAX_ARTIFACT_BYTES,
 	artifactDirectory,
+	cleanupArtifacts,
 	formatArtifact,
 	shouldPersistOutput,
 	writeArtifact,
@@ -98,4 +99,33 @@ test("空 agent 名也不会产生非法路径", async () => {
 	} finally {
 		cleanup(sessionId);
 	}
+});
+
+test("清理过期文件并删除空目录", async () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagent-cleanup-"));
+	try {
+		const oldDir = path.join(root, "old");
+		const newDir = path.join(root, "new");
+		fs.mkdirSync(oldDir);
+		fs.mkdirSync(newDir);
+		const oldFile = path.join(oldDir, "a.md");
+		const newFile = path.join(newDir, "b.md");
+		fs.writeFileSync(oldFile, "x");
+		fs.writeFileSync(newFile, "y");
+		const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+		fs.utimesSync(oldFile, eightDaysAgo, eightDaysAgo);
+
+		const removed = await cleanupArtifacts({ root });
+		assert.equal(removed, 1);
+		assert.equal(fs.existsSync(oldFile), false);
+		assert.equal(fs.existsSync(oldDir), false);
+		assert.equal(fs.existsSync(newFile), true);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("清理不存在的根目录不抛错", async () => {
+	const root = path.join(os.tmpdir(), "pi-subagent-cleanup-missing-" + Date.now());
+	assert.equal(await cleanupArtifacts({ root }), 0);
 });

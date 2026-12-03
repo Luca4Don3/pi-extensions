@@ -23,7 +23,7 @@ fs.mkdirSync(resolve(".temp"), { recursive: true });
 const dir = fs.mkdtempSync(join(resolve(".temp"), "subagent-failure-"));
 const agentsDir = join(dir, ".pi", "agents");
 fs.mkdirSync(agentsDir, { recursive: true });
-for (const name of ["empty", "sleeper", "model-error", "big"]) {
+for (const name of ["empty", "sleeper", "model-error", "big", "chain-slow"]) {
 	fs.writeFileSync(
 		join(agentsDir, `${name}.md`),
 		`---\nname: ${name}\ndescription: offline failure fixture\n---\nfixture prompt\n`,
@@ -94,6 +94,26 @@ test("超时：failureKind=timeout 且退出码为 124", async () => {
 		assert.equal(r.details.results[0].failureKind, "timeout");
 		assert.equal(r.details.results[0].exitCode, 124);
 		assert.match(r.content[0].text, /Agent timeout/);
+	} finally {
+		restore();
+	}
+});
+
+test("链式总时限：第二步按剩余预算终止", async () => {
+	const restore = withScript(
+		'console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:"ok"}],usage:{input:1},stopReason:"stop"}})); setTimeout(() => process.exit(0), 700);',
+	);
+	try {
+		const r = await invoke({
+			chain: [
+				{ agent: "chain-slow", task: "one" },
+				{ agent: "chain-slow", task: "two" },
+			],
+			chainTimeoutMs: 1000,
+		});
+		assert.equal(r.isError, true);
+		assert.match(r.content[0].text, /Chain stopped at step 2/);
+		assert.equal(r.details.results[1].failureKind, "timeout");
 	} finally {
 		restore();
 	}

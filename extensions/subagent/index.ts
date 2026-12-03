@@ -27,7 +27,7 @@ import { type ResolvedModelConfig, resolveModelConfig, THINKING_LEVELS } from ".
 import { waitForProcess } from "./process-lifecycle.js";
 import { getFinalOutput, hasTextOutput } from "./message-output.js";
 import { createSharedLimiter, mapWithConcurrencyLimit } from "./concurrency.js";
-import { shouldPersistOutput, writeArtifact } from "./artifact.js";
+import { cleanupArtifacts, shouldPersistOutput, writeArtifact } from "./artifact.js";
 import { LineBuffer, TailBuffer, MessageBuffer, ToolIdBuffer } from "./output-buffer.js";
 import { describeSpawnFailure } from "./spawn-failure.js";
 import {
@@ -49,6 +49,9 @@ const DEFAULT_MAX_PREVIOUS_CHARS = 2400;
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
 const MIN_TIMEOUT_MS = 1000;
 const MAX_TIMEOUT_MS = 60 * 60 * 1000;
+/** 整条链的总时限默认值与上限（防止多步累加无限拉长）。 */
+const DEFAULT_CHAIN_TIMEOUT_MS = 60 * 60 * 1000;
+const MAX_CHAIN_TIMEOUT_MS = 4 * 60 * 60 * 1000;
 
 function compactText(text: string, maxChars = DEFAULT_MAX_OUTPUT_CHARS, label = "output"): string {
 	const normalized = text.trim();
@@ -285,6 +288,56 @@ export function resolveSharedConcurrency(env: NodeJS.ProcessEnv = process.env): 
 
 const sharedLimiter = createSharedLimiter(resolveSharedConcurrency());
 
+// 启动时清理过期落盘文件：避免系统临时目录无限增长；失败不影响加载。
+void cleanupArtifacts().catch(() => {});
+
+/** 嵌套深度与白名单环境变量。 */
+export const DEPTH_ENV = "PI_SUBAGENT_DEPTH";
+export const MAX_DEPTH_ENV = "PI_SUBAGENT_MAX_DEPTH";
+export const ALLOWED_AGENTS_ENV = "PI_SUBAGENT_ALLOWED_AGENTS";
+const DEFAULT_MAX_DEPTH = 2;
+
+function readNonNegativeInt(raw: string | undefined): number | undefined {
+	if (!raw) return undefined;
+	const value = Number(raw.trim());
+	return Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
+/** 当前子代理深度；主会话为 0。 */
+export function readSubagentDepth(env: NodeJS.ProcessEnv = process.env): number {
+	return readNonNegativeInt(env[DEPTH_ENV]) ?? 0;
+}
+
+/** 允许的最大嵌套深度；0 表示不限制。 */
+export function resolveMaxDepth(env: NodeJS.ProcessEnv = process.env): number {
+	return readNonNegativeInt(env[MAX_DEPTH_ENV]) ?? DEFAULT_MAX_DEPTH;
+}
+
+/** 当前子代理允许派发的 agent 列表；未设置表示不限制。 */
+export function readAllowedAgents(env: NodeJS.ProcessEnv = process.env): string[] | undefined {
+	const raw = env[ALLOWED_AGENTS_ENV]?.trim();
+	if (!raw) return undefined;
+	const allowed = raw
+		.split(",")
+		.map((name) => name.trim())
+		.filter(Boolean);
+	return allowed.length > 0 ? allowed : undefined;
+}
+
+/** 构造子进程环境：深度 +1，并把本 agent 的白名单传给下一层。 */
+export function buildChildEnvironment(
+	agent: { allowedSubagents?: string[] },
+	depth: number,
+	base: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+	return {
+		...base,
+		[DEPTH_ENV]: String(depth + 1),
+		// 空字符串表示下一层不受白名单限制，避免继承上一层无关的名单。
+		[ALLOWED_AGENTS_ENV]: agent.allowedSubagents?.join(",") ?? "",
+	};
+}
+
 /** 一次子代理运行的运行时控制项。 */
 interface RunControls {
 	/** 把 assistant 消息的用量上报给父会话；旧版 Pi 不传。 */
@@ -360,6 +413,7 @@ async function runSingleAgentUnqueued(
 	controls: RunControls = {},
 ): Promise<SingleResult> {
 	const { recordUsage, timeoutMs = DEFAULT_TIMEOUT_MS, sessionId } = controls;
+	const depth = readSubagentDepth();
 	const agent = agents.find((a) => a.name === agentName);
 
 	if (!agent) {
@@ -426,6 +480,8 @@ async function runSingleAgentUnqueued(
 				cwd: cwd ?? defaultCwd,
 				shell: false,
 				stdio: ["pipe", "pipe", "pipe"],
+				// 每层深度 +1；本 agent 的白名单随环境传给下一层。
+				env: buildChildEnvironment(agent, depth),
 			});
 			// 任务经 stdin 传入：不占用命令行参数长度上限，也不出现在进程列表里。
 			// 子进程提前退出时写入会产生 EPIPE，退出码与 stderr 才是权威结果。
@@ -743,6 +799,13 @@ const SubagentParams = Type.Object({
 			description: `单次子代理的超时毫秒数（所有模式共用），范围 ${MIN_TIMEOUT_MS}–${MAX_TIMEOUT_MS}；省略时 ${formatDuration(DEFAULT_TIMEOUT_MS)}。`,
 		}),
 	),
+	chainTimeoutMs: Type.Optional(
+		Type.Number({
+			minimum: MIN_TIMEOUT_MS,
+			maximum: MAX_CHAIN_TIMEOUT_MS,
+			description: `整条链的总时限毫秒数（仅 chain 模式），省略时 ${formatDuration(DEFAULT_CHAIN_TIMEOUT_MS)}；每一步仍受 timeoutMs 限制。`,
+		}),
+	),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process (single mode)" })),
 	model: Type.Optional(
 		Type.String({
@@ -806,6 +869,13 @@ export default function (pi: ExtensionAPI) {
 			const timeoutMs = Number.isFinite(requestedTimeout)
 				? Math.max(MIN_TIMEOUT_MS, Math.min(MAX_TIMEOUT_MS, Math.floor(requestedTimeout as number)))
 				: DEFAULT_TIMEOUT_MS;
+			const requestedChainTimeout = params.chainTimeoutMs;
+			const chainTimeoutMs = Number.isFinite(requestedChainTimeout)
+				? Math.max(
+						MIN_TIMEOUT_MS,
+						Math.min(MAX_CHAIN_TIMEOUT_MS, Math.floor(requestedChainTimeout as number)),
+					)
+				: DEFAULT_CHAIN_TIMEOUT_MS;
 			const getAgentOutputLimit = (agentName: string) => {
 				const configured = agents.find((a) => a.name === agentName)?.maxOutputChars;
 				return Math.max(200, Math.min(12000, Math.floor(requestedMaxOutputChars ?? configured ?? maxOutputChars)));
@@ -837,6 +907,44 @@ export default function (pi: ExtensionAPI) {
 			// 旧版宿主没有该方法，保持“仅展示在工具详情中”的行为。
 			const recordUsage: RecordUsage | undefined =
 				typeof pi.appendUsage === "function" ? (record) => pi.appendUsage(record) : undefined;
+
+			// 嵌套深度：主会话为 0；达到上限时在启动任何子进程前拒绝。
+			const depth = readSubagentDepth();
+			const maxDepth = resolveMaxDepth();
+			if (maxDepth > 0 && depth >= maxDepth) {
+				return {
+					content: [
+						{
+							type: "text",
+							text: `嵌套深度已达上限 ${maxDepth}（当前 ${depth}），拒绝再启动子代理。可用 PI_SUBAGENT_MAX_DEPTH 调整，0 表示不限制。`,
+						},
+					],
+					details: makeDetails("single")([]),
+					isError: true,
+				};
+			}
+
+			// 白名单只通过环境变量传入子代理进程；未设置表示不限制。
+			const allowedSubagents = readAllowedAgents();
+			if (allowedSubagents !== undefined) {
+				const requested = new Set<string>();
+				if (params.agent) requested.add(params.agent);
+				if (params.tasks) for (const task of params.tasks) requested.add(task.agent);
+				if (params.chain) for (const step of params.chain) requested.add(step.agent);
+				const denied = [...requested].filter((name) => !allowedSubagents.includes(name));
+				if (denied.length > 0) {
+					return {
+						content: [
+							{
+								type: "text",
+								text: `当前 agent 仅允许派发: ${allowedSubagents.join(", ")}；拒绝: ${denied.join(", ")}。`,
+							},
+						],
+						details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
+						isError: true,
+					};
+				}
+			}
 
 			// 信任边界：环境配置非法在使用前显式失败，不回显原值。
 			let hostTrustsProjectAgents = false;
@@ -936,6 +1044,8 @@ export default function (pi: ExtensionAPI) {
 			if (params.chain && params.chain.length > 0) {
 				const results: SingleResult[] = [];
 				let previousOutput = "";
+				// 整条链共享一个总时限，避免多步累加把主代理卡住数小时。
+				const chainDeadline = Date.now() + chainTimeoutMs;
 
 				for (let i = 0; i < params.chain.length; i++) {
 					const step = params.chain[i];
@@ -956,6 +1066,19 @@ export default function (pi: ExtensionAPI) {
 							}
 						: undefined;
 
+					const remainingMs = chainDeadline - Date.now();
+					if (remainingMs <= 0) {
+						return {
+							content: [
+								{
+									type: "text",
+									text: `Chain stopped before step ${i + 1} (${step.agent}): 超过总时限 ${formatDuration(chainTimeoutMs)}。`,
+								},
+							],
+							details: makeDetails("chain")(results),
+							isError: true,
+						};
+					}
 					const stepOutputLimit = getAgentOutputLimit(step.agent);
 					const result = await runSingleAgent(
 						ctx.cwd,
@@ -969,7 +1092,7 @@ export default function (pi: ExtensionAPI) {
 						makeDetails("chain"),
 						modelConfigs[i],
 						stepOutputLimit,
-						{ recordUsage, timeoutMs, sessionId },
+						{ recordUsage, timeoutMs: Math.min(timeoutMs, remainingMs), sessionId },
 					);
 					results.push(result);
 
