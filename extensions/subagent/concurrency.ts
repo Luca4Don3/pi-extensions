@@ -1,3 +1,71 @@
+export interface SharedLimiter {
+	/** 排队获取一个执行名额；signal 取消时从队列移除并拒绝。 */
+	run<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T>;
+	readonly active: number;
+	readonly queued: number;
+}
+
+/**
+ * 进程级 FIFO 并发池：所有 subagent 调用共享同一组名额，
+ * 避免主代理同时发起多个批次时把子进程数打满。
+ */
+export function createSharedLimiter(limit: number): SharedLimiter {
+	const max = Math.max(1, Math.floor(limit) || 1);
+	let active = 0;
+	const waiting: Array<() => void> = [];
+	const releaseOne = () => {
+		active--;
+		const next = waiting.shift();
+		if (next) next();
+	};
+	const acquire = (signal?: AbortSignal): Promise<() => void> =>
+		new Promise((resolve, reject) => {
+			let done = false;
+			let released = false;
+			const grant = () => {
+				if (done) return;
+				done = true;
+				signal?.removeEventListener("abort", onAbort);
+				active++;
+				resolve(() => {
+					if (released) return;
+					released = true;
+					releaseOne();
+				});
+			};
+			const onAbort = () => {
+				if (done) return;
+				done = true;
+				const index = waiting.indexOf(grant);
+				if (index >= 0) waiting.splice(index, 1);
+				reject(new Error("Subagent was aborted"));
+			};
+			if (signal?.aborted) {
+				onAbort();
+				return;
+			}
+			signal?.addEventListener("abort", onAbort, { once: true });
+			if (active < max) grant();
+			else waiting.push(grant);
+		});
+	return {
+		async run<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+			const releaseSlot = await acquire(signal);
+			try {
+				return await fn();
+			} finally {
+				releaseSlot();
+			}
+		},
+		get active() {
+			return active;
+		},
+		get queued() {
+			return waiting.length;
+		},
+	};
+}
+
 export async function mapWithConcurrencyLimit<TIn, TOut>(
 	items: TIn[],
 	concurrency: number,

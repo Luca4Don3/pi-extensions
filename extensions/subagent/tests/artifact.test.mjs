@@ -1,0 +1,101 @@
+/**
+ * 结果落盘（artifact.ts）离线测试。
+ *
+ * 覆盖阈值判断、文件内容、截断标记与实际写入；写入系统临时目录后清理。
+ */
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { createJiti } from "jiti";
+
+const jiti = createJiti(import.meta.url);
+const {
+	ARTIFACT_THRESHOLD_BYTES,
+	MAX_ARTIFACT_BYTES,
+	artifactDirectory,
+	formatArtifact,
+	shouldPersistOutput,
+	writeArtifact,
+} = await jiti.import(new URL("../artifact.ts", import.meta.url).pathname);
+
+const usage = {
+	input: 10,
+	output: 20,
+	cacheRead: 0,
+	cacheWrite: 0,
+	cost: 0.001,
+	contextTokens: 30,
+	turns: 1,
+};
+
+function cleanup(sessionId) {
+	fs.rmSync(artifactDirectory(sessionId), { recursive: true, force: true });
+}
+
+test("按 UTF-8 字节判断是否落盘", () => {
+	assert.equal(shouldPersistOutput("a".repeat(ARTIFACT_THRESHOLD_BYTES - 1)), false);
+	assert.equal(shouldPersistOutput("a".repeat(ARTIFACT_THRESHOLD_BYTES)), true);
+	// 中文每个字符 3 字节，12000 字超过阈值。
+	assert.equal(shouldPersistOutput("中".repeat(12000)), true);
+});
+
+test("文件内容包含元数据头与完整输出", () => {
+	const output = "line1\nline2";
+	const { content, truncated } = formatArtifact({
+		sessionId: "s",
+		agent: "scout",
+		task: "定位  代码",
+		output,
+		model: "provider/model",
+		usage,
+		createdAt: new Date("2026-01-01T00:00:00.000Z"),
+	});
+	assert.match(content, /# Subagent output/);
+	assert.match(content, /- agent: scout/);
+	assert.match(content, /- model: provider\/model/);
+	assert.match(content, /- task: 定位 代码/);
+	assert.match(content, /- generated: 2026-01-01T00:00:00.000Z/);
+	assert.ok(content.endsWith(output));
+	assert.equal(truncated, false);
+});
+
+test("超过硬上限时截断并标记", () => {
+	const output = "x".repeat(MAX_ARTIFACT_BYTES + 1000);
+	const { content, truncated } = formatArtifact({ sessionId: "s", agent: "a", task: "t", output });
+	assert.equal(truncated, true);
+	assert.ok(Buffer.byteLength(content, "utf8") <= MAX_ARTIFACT_BYTES);
+});
+
+test("写入会话目录，路径安全且内容可读", async () => {
+	const sessionId = "test-session-artifact-001";
+	try {
+		const result = await writeArtifact({ sessionId, agent: "scout/../x", task: "t", output: "hello", usage });
+		assert.ok(result.path.startsWith(artifactDirectory(sessionId)));
+		assert.equal(path.basename(result.path).includes(".."), false);
+		assert.equal(fs.readFileSync(result.path, "utf8").includes("hello"), true);
+		assert.equal(result.truncated, false);
+		const stat = fs.statSync(result.path);
+		assert.equal(stat.mode & 0o777, 0o600);
+	} finally {
+		cleanup(sessionId);
+	}
+});
+
+test("会话 ID 中的路径分隔符被清理", () => {
+	const dir = artifactDirectory("../../etc/passwd");
+	assert.equal(dir.includes(".."), false);
+	assert.ok(dir.startsWith(path.join(os.tmpdir(), "pi-subagent-outputs")));
+});
+
+test("空 agent 名也不会产生非法路径", async () => {
+	const sessionId = "test-session-artifact-002";
+	try {
+		const result = await writeArtifact({ sessionId, agent: "", task: "t", output: "x" });
+		assert.ok(fs.existsSync(result.path));
+	} finally {
+		cleanup(sessionId);
+	}
+});

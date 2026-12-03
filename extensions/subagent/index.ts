@@ -26,7 +26,8 @@ import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.js";
 import { type ResolvedModelConfig, resolveModelConfig, THINKING_LEVELS } from "./model-config.js";
 import { waitForProcess } from "./process-lifecycle.js";
 import { getFinalOutput, hasTextOutput } from "./message-output.js";
-import { mapWithConcurrencyLimit } from "./concurrency.js";
+import { createSharedLimiter, mapWithConcurrencyLimit } from "./concurrency.js";
+import { shouldPersistOutput, writeArtifact } from "./artifact.js";
 import { LineBuffer, TailBuffer, MessageBuffer, ToolIdBuffer } from "./output-buffer.js";
 import { describeSpawnFailure } from "./spawn-failure.js";
 import {
@@ -164,9 +165,14 @@ interface SingleResult {
 	model?: string;
 	thinkingLevel?: ThinkingLevel;
 	stopReason?: string;
+	/** 结构化失败分类；成功时为空。 */
+	failureKind?: FailureKind;
 	errorMessage?: string;
 	/** spawn 失败时的可行动诊断；正常退出时为空。 */
 	spawnError?: string;
+	/** 完整输出较大时落盘的文件路径。 */
+	artifactPath?: string;
+	artifactTruncated?: boolean;
 	step?: number;
 	maxOutputChars?: number;
 }
@@ -196,6 +202,13 @@ function compactResultForDetails(result: SingleResult, maxChars: number): Single
 				]
 			: [],
 	};
+}
+
+/** 给模型面向的文本追加落盘路径；没有 artifact 时原样返回。 */
+function withArtifactNote(text: string, result: SingleResult): string {
+	if (!result.artifactPath) return text;
+	const label = result.artifactTruncated ? "完整输出已截断保存" : "完整输出已保存";
+	return `${text}\n\n[${label}: ${result.artifactPath}]`;
 }
 
 type DisplayItem = { type: "text"; text: string } | { type: "toolCall"; name: string; args: Record<string, any> };
@@ -241,8 +254,36 @@ function getPiInvocation(args: string[]): { command: string; args: string[] } {
 
 type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => void;
 
+/**
+ * 失败分类：父代理可据此决定重试、缩小任务还是放弃。
+ * - spawn：子进程无法启动
+ * - timeout：超过运行时限
+ * - aborted：调用方取消
+ * - empty：正常退出但无文本输出
+ * - model：模型返回 error 停止原因
+ * - output：输出/去重超过容量
+ * - runtime：其他执行异常
+ */
+export type FailureKind = "spawn" | "timeout" | "aborted" | "empty" | "model" | "output" | "runtime";
+
 /** Pi 1.8.0+ 的用量上报入口；旧版宿主没有 `pi.appendUsage`，不会提供回调。 */
 type RecordUsage = (record: SubagentUsageRecord) => void;
+
+/** 进程级共享并发池的默认值与上限。 */
+const DEFAULT_SHARED_CONCURRENCY = 4;
+const MAX_SHARED_CONCURRENCY = 16;
+export const MAX_CONCURRENCY_ENV = "PI_SUBAGENT_MAX_CONCURRENCY";
+
+/** 读取共享并发上限；未设置或非法值回退默认值。 */
+export function resolveSharedConcurrency(env: NodeJS.ProcessEnv = process.env): number {
+	const raw = env[MAX_CONCURRENCY_ENV]?.trim();
+	if (!raw) return DEFAULT_SHARED_CONCURRENCY;
+	const value = Number(raw);
+	if (!Number.isInteger(value) || value < 1 || value > MAX_SHARED_CONCURRENCY) return DEFAULT_SHARED_CONCURRENCY;
+	return value;
+}
+
+const sharedLimiter = createSharedLimiter(resolveSharedConcurrency());
 
 /** 一次子代理运行的运行时控制项。 */
 interface RunControls {
@@ -250,6 +291,8 @@ interface RunControls {
 	recordUsage?: RecordUsage;
 	/** 单任务超时毫秒数。 */
 	timeoutMs?: number;
+	/** 当前会话 ID，用于结果落盘目录；不可用时跳过落盘。 */
+	sessionId?: string;
 }
 
 /**
@@ -276,12 +319,47 @@ async function runSingleAgent(
 	signal: AbortSignal | undefined,
 	onUpdate: OnUpdateCallback | undefined,
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
+	modelConfig: ResolvedModelConfig,
+	maxOutputChars = DEFAULT_MAX_OUTPUT_CHARS,
+	controls: RunControls = {},
+): Promise<SingleResult> {
+	// 所有调用共享同一组名额；排队期间取消会立即退出。
+	return sharedLimiter.run(
+		() =>
+			runSingleAgentUnqueued(
+				defaultCwd,
+				agents,
+				agentName,
+				task,
+				cwd,
+				step,
+				signal,
+				onUpdate,
+				makeDetails,
+				modelConfig,
+				maxOutputChars,
+				controls,
+			),
+		signal,
+	);
+}
+
+async function runSingleAgentUnqueued(
+	defaultCwd: string,
+	agents: AgentConfig[],
+	agentName: string,
+	task: string,
+	cwd: string | undefined,
+	step: number | undefined,
+	signal: AbortSignal | undefined,
+	onUpdate: OnUpdateCallback | undefined,
+	makeDetails: (results: SingleResult[]) => SubagentDetails,
 	/** 本地定制：本任务的模型与思考等级，由调用前统一解析并校验。 */
 	modelConfig: ResolvedModelConfig,
 	maxOutputChars = DEFAULT_MAX_OUTPUT_CHARS,
 	controls: RunControls = {},
 ): Promise<SingleResult> {
-	const { recordUsage, timeoutMs = DEFAULT_TIMEOUT_MS } = controls;
+	const { recordUsage, timeoutMs = DEFAULT_TIMEOUT_MS, sessionId } = controls;
 	const agent = agents.find((a) => a.name === agentName);
 
 	if (!agent) {
@@ -358,6 +436,7 @@ async function runSingleAgent(
 			const timeoutTimer = setTimeout(() => {
 				timedOut = true;
 				currentResult.stopReason = "timeout";
+				currentResult.failureKind = "timeout";
 				currentResult.errorMessage = `子代理超过 ${formatDuration(timeoutMs)}未完成，已终止`;
 				timeoutController.abort();
 			}, timeoutMs);
@@ -391,6 +470,7 @@ async function runSingleAgent(
 				if (outputFailed) return;
 				outputFailed = true;
 				currentResult.outputTruncated = true;
+				currentResult.failureKind ??= "output";
 				currentResult.errorMessage = `${diagnostic}，已停止进程；输出及用量可能不完整`;
 				syncLimits();
 				outputAbort.abort();
@@ -428,6 +508,7 @@ async function runSingleAgent(
 						// 超时后保留超时原因，避免被终止前的最后一条消息覆盖。
 						if (msg.stopReason && currentResult.stopReason !== "timeout")
 							currentResult.stopReason = msg.stopReason;
+						if (msg.stopReason === "error") currentResult.failureKind ??= "model";
 						if (msg.errorMessage && currentResult.stopReason !== "timeout")
 							currentResult.errorMessage = msg.errorMessage;
 					}
@@ -504,12 +585,39 @@ async function runSingleAgent(
 		currentResult.exitCode = exitCode;
 		// 启动失败与被启动进程自身失败是两回事：前者必须给出可行动的诊断。
 		if (currentResult.spawnError !== undefined) {
+			currentResult.failureKind = "spawn";
 			throw new Error(`子 agent 进程启动失败：${currentResult.spawnError}`);
 		}
 		// 成功退出但没有任何文本：视为失败，避免空回答被当成已完成。
-		if (currentResult.exitCode === 0 && !hasTextOutput(currentResult.messages)) {
+		// 已有失败分类（如 model）时保留原分类，不降级为空回答。
+		if (
+			currentResult.exitCode === 0 &&
+			currentResult.failureKind === undefined &&
+			!hasTextOutput(currentResult.messages)
+		) {
 			currentResult.stopReason = "empty";
+			currentResult.failureKind = "empty";
 			currentResult.errorMessage = currentResult.errorMessage || "子代理未返回任何文本输出";
+		}
+		// 完整输出较大时落盘，模型只接收摘要与路径；落盘失败不影响返回结果。
+		if (sessionId && currentResult.exitCode === 0 && hasTextOutput(currentResult.messages)) {
+			const fullOutput = getFinalOutput(currentResult.messages);
+			if (shouldPersistOutput(fullOutput)) {
+				try {
+					const artifact = await writeArtifact({
+						sessionId,
+						agent: agentName,
+						task,
+						output: fullOutput,
+						model: currentResult.model,
+						usage: currentResult.usage,
+					});
+					currentResult.artifactPath = artifact.path;
+					currentResult.artifactTruncated = artifact.truncated;
+				} catch {
+					// 落盘是附加能力，不能因为它失败而让任务失败。
+				}
+			}
 		}
 		return currentResult;
 	} catch (error) {
@@ -518,6 +626,7 @@ async function runSingleAgent(
 			currentResult.stopReason = signal?.aborted ? "aborted" : "error";
 			currentResult.errorMessage = signal?.aborted ? "子任务已取消" : "子任务执行异常，请检查启动配置与工作目录";
 		}
+		currentResult.failureKind ??= signal?.aborted ? "aborted" : "runtime";
 		currentResult.spawnError = undefined;
 		try {
 			emitUpdate();
@@ -678,6 +787,8 @@ export default function (pi: ExtensionAPI) {
 
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const agentScope: AgentScope = asAgentScope(params.agentScope);
+			// 结果落盘按会话隔离；旧版宿主缺少该方法时跳过落盘。
+			const sessionId = ctx.sessionManager?.getSessionId?.();
 			const discovery = discoverAgents(ctx.cwd, agentScope);
 			const agents = discovery.agents;
 			const confirmProjectAgents = params.confirmProjectAgents ?? true;
@@ -858,7 +969,7 @@ export default function (pi: ExtensionAPI) {
 						makeDetails("chain"),
 						modelConfigs[i],
 						stepOutputLimit,
-						{ recordUsage, timeoutMs },
+						{ recordUsage, timeoutMs, sessionId },
 					);
 					results.push(result);
 
@@ -867,8 +978,11 @@ export default function (pi: ExtensionAPI) {
 						const errorMsg =
 							result.errorMessage || result.stderr || getFinalOutput(result.messages) || "(无输出)";
 						const compactErrorMsg = compactText(errorMsg, getResultOutputLimit(result), "error output");
+						const kind = result.failureKind || result.stopReason || "error";
 						return {
-							content: [{ type: "text", text: `Chain stopped at step ${i + 1} (${step.agent}): ${compactErrorMsg}` }],
+							content: [
+								{ type: "text", text: `Chain stopped at step ${i + 1} (${step.agent}, ${kind}): ${compactErrorMsg}` },
+							],
 							details: makeDetails("chain")(results),
 							isError: true,
 						};
@@ -878,7 +992,7 @@ export default function (pi: ExtensionAPI) {
 				const lastResult = results[results.length - 1];
 				const finalOutput = compactText(getFinalOutput(lastResult.messages), getResultOutputLimit(lastResult), "subagent output");
 				return {
-					content: [{ type: "text", text: finalOutput || "(无输出)" }],
+					content: [{ type: "text", text: withArtifactNote(finalOutput || "(无输出)", lastResult) }],
 					details: makeDetails("chain")(results),
 				};
 			}
@@ -946,7 +1060,7 @@ export default function (pi: ExtensionAPI) {
 							makeDetails("parallel"),
 							modelConfigs[index],
 							getAgentOutputLimit(t.agent),
-							{ recordUsage, timeoutMs },
+							{ recordUsage, timeoutMs, sessionId },
 						);
 						allResults[index] = result;
 						emitParallelUpdate();
@@ -957,6 +1071,7 @@ export default function (pi: ExtensionAPI) {
 						if (result.exitCode !== -1) continue;
 						result.exitCode = 1;
 						result.stopReason = "aborted";
+						result.failureKind = "aborted";
 						result.errorMessage = "子任务未启动，调度已停止";
 					}
 					const details = makeDetails("parallel")(allResults);
@@ -974,7 +1089,8 @@ export default function (pi: ExtensionAPI) {
 				const summaries = results.map((r) => {
 					const output = getFinalOutput(r.messages);
 					const preview = output.slice(0, 100) + (output.length > 100 ? "..." : "");
-					return `[${r.agent}] ${succeeded(r) ? "completed" : "failed"}: ${preview || "(no output)"}`;
+					const kind = r.failureKind || r.stopReason || "error";
+					return `[${r.agent}] ${succeeded(r) ? "completed" : `failed (${kind})`}: ${preview || "(no output)"}`;
 				});
 				return {
 					content: [
@@ -1001,22 +1117,23 @@ export default function (pi: ExtensionAPI) {
 					makeDetails("single"),
 					modelConfigs[0],
 					getAgentOutputLimit(params.agent),
-					{ recordUsage, timeoutMs },
+					{ recordUsage, timeoutMs, sessionId },
 				);
 				const isError = isFailedResult(result);
 				if (isError) {
 					const errorMsg =
 						result.errorMessage || result.stderr || getFinalOutput(result.messages) || "(no output)";
 					const compactErrorMsg = compactText(errorMsg, getResultOutputLimit(result), "error output");
+					const kind = result.failureKind || result.stopReason || "failed";
 					return {
-						content: [{ type: "text", text: `Agent ${result.stopReason || "failed"}: ${compactErrorMsg}` }],
+						content: [{ type: "text", text: `Agent ${kind}: ${compactErrorMsg}` }],
 						details: makeDetails("single")([result]),
 						isError: true,
 					};
 				}
 				const finalOutput = compactText(getFinalOutput(result.messages), getResultOutputLimit(result), "subagent output");
 				return {
-					content: [{ type: "text", text: finalOutput || "(no output)" }],
+					content: [{ type: "text", text: withArtifactNote(finalOutput || "(no output)", result) }],
 					details: makeDetails("single")([result]),
 				};
 			}
