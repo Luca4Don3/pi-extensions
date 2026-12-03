@@ -71,7 +71,7 @@ async function withScript(code,fn) {
 }
 
 test('真实工具合并最终、详情及链输入，保留输出截断',async()=>{
- await withScript(`const t=process.argv.at(-1);console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:t.includes('second')?t:'甲'},{type:'thinking',thinking:'隐藏'},{type:'text',text:'乙'}],usage:{input:2},stopReason:'stop'}}));`,async()=>{
+ await withScript(`let i='';process.stdin.on('data',d=>i+=d);process.stdin.on('end',()=>{const t=i;console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:t.includes('second')?t:'甲'},{type:'thinking',thinking:'隐藏'},{type:'text',text:'乙'}],usage:{input:2},stopReason:'stop'}}));});`,async()=>{
   const r=await tool.execute('id',{...base,chain:[{agent:'controlled',task:'first'},{agent:'controlled',task:'second {previous}'}]},undefined,undefined,ctx);
   assert.match(r.content[0].text,/second 甲乙乙/); assert.equal(r.details.results[0].messages[0].content[0].text,'甲乙');
  });
@@ -92,7 +92,7 @@ test('真实启动失败取消同批进程、停止队列、保留用量且返�
  const original=fs.promises.mkdtemp; let calls=0;
  const liveDir=fs.mkdtempSync(join(dir,'live-'));
  const missing=join(liveDir,'private-missing-cwd');
- const script=`const fs=require('node:fs');const path=require('node:path');const id=process.argv.at(-1).split(' ').at(-1);fs.writeFileSync(path.join(${JSON.stringify(liveDir)},id),String(process.pid));console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'已启动'}],usage:{input:7},stopReason:'stop'}}));process.on('SIGTERM',()=>{setTimeout(()=>process.exit(0),80)});setInterval(()=>{},1000);`;
+ const script=`const fs=require('node:fs');const path=require('node:path');let i='';process.stdin.on('data',d=>i+=d);process.stdin.on('end',()=>{const id=i.split(' ').at(-1);fs.writeFileSync(path.join(${JSON.stringify(liveDir)},id),String(process.pid));console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'已启动'}],usage:{input:7},stopReason:'stop'}}));process.on('SIGTERM',()=>{setTimeout(()=>process.exit(0),80)});setInterval(()=>{},1000);});`;
  // 延迟第四个提示文件准备，让前三个真实进程进入受控运行状态。
  fs.promises.mkdtemp=async(...args)=>{
   if(++calls===4){for(let i=0;i<500 && fs.readdirSync(liveDir).length<3;i++)await delay(10);assert.equal(fs.readdirSync(liveDir).length,3);await delay(50);}
@@ -113,7 +113,7 @@ test('真实启动失败取消同批进程、停止队列、保留用量且返�
 
 test('真实工具运行中外部取消等待四进程退出，队列不启动且保留用量',async()=>{
  const live=fs.mkdtempSync(join(dir,'abort-')); const c=new AbortController(); let updates=0;
- await withScript(`const fs=require('node:fs');const path=require('node:path');const id=process.argv.at(-1).split(' ').at(-1);fs.writeFileSync(path.join(${JSON.stringify(live)},id),String(process.pid));console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'运行'}],usage:{input:3},stopReason:'stop'}}));process.on('SIGTERM',()=>setTimeout(()=>process.exit(0),80));setInterval(()=>{},1000);`,async()=>{
+ await withScript(`const fs=require('node:fs');const path=require('node:path');let i='';process.stdin.on('data',d=>i+=d);process.stdin.on('end',()=>{const id=i.split(' ').at(-1);fs.writeFileSync(path.join(${JSON.stringify(live)},id),String(process.pid));console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'运行'}],usage:{input:3},stopReason:'stop'}}));process.on('SIGTERM',()=>setTimeout(()=>process.exit(0),80));setInterval(()=>{},1000);});`,async()=>{
   const pending=tool.execute('id',{...base,tasks:Array.from({length:8},(_,i)=>({agent:'controlled',task:String(i+1)}))},c.signal,()=>updates++,ctx);
   const outcome=pending.then(()=>assert.fail(),e=>e);
   for(let i=0;i<500 && updates<4;i++)await delay(10);
@@ -134,7 +134,9 @@ for (const mode of ['once', 'repeat', 'close', 'progress']) test(`独立宿主�
  fs.writeFileSync(backend,`
  const fs=require('node:fs'),path=require('node:path');
  const live=${JSON.stringify(live)},mode=${JSON.stringify(mode)};
- const id=process.argv.at(-1).split(' ').at(-1);
+ let input='';process.stdin.on('data',d=>input+=d);
+ process.stdin.on('end',()=>{
+ const id=input.split(' ').at(-1);
  fs.writeFileSync(path.join(live,'pid-'+id),String(process.pid));
  process.on('exit',()=>fs.writeFileSync(path.join(live,'closed-'+id),'closed'));
  process.on('SIGTERM',()=>setTimeout(()=>process.exit(0),80));
@@ -143,6 +145,7 @@ for (const mode of ['once', 'repeat', 'close', 'progress']) test(`独立宿主�
  if(mode==='close'||mode==='progress') {
   const timer=setInterval(()=>{if(fs.readdirSync(live).filter(x=>x.startsWith('pid-')).length===4){clearInterval(timer);setTimeout(()=>process.exit(0),100);}},10);
  } else setInterval(()=>{},1000);
+ });
  `);
  fs.writeFileSync(host,`
  import assert from 'node:assert/strict';
