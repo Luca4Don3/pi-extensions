@@ -7,6 +7,8 @@
  *    都让安全扫描器对 contextTokens / cacheWrite 这类命名重新告警
  */
 
+import type { Usage } from "@earendil-works/pi-ai";
+
 /** 一次 subagent 运行的累计用量。 */
 export interface UsageStats {
 	input: number;
@@ -58,6 +60,48 @@ export function aggregateUsage(results: readonly { usage: UsageStats }[]): Usage
 		total.turns += result.usage.turns;
 	}
 	return total;
+}
+
+/** 一条 assistant 消息中与计费归属相关的字段。 */
+export interface UsageMessage {
+	provider?: string;
+	model?: string;
+	usage?: Usage;
+}
+
+/** 传给宿主 `pi.appendUsage()` 的子代理用量记录（Pi 1.8.0+）。 */
+export interface SubagentUsageRecord {
+	kind: "subagent";
+	provider: string;
+	model: string;
+	usage: Usage;
+	note?: string;
+}
+
+/**
+ * 从 assistant 消息构造用量记录；缺少 provider / model / usage 时返回 undefined，
+ * 让调用方跳过上报，避免写入无法归属的不完整计费数据。
+ */
+export function buildUsageRecord(agentName: string, message: UsageMessage): SubagentUsageRecord | undefined {
+	if (!message.provider || !message.model || !message.usage) return undefined;
+	const { usage } = message;
+	// 父会话统计会直接累加成本各项；缺字段或非数字若上报会使总额变成 NaN，宁可不报。
+	const { cost } = usage;
+	if (
+		!cost ||
+		![cost.input, cost.output, cost.cacheRead, cost.cacheWrite, cost.total].every(
+			(value) => typeof value === "number" && Number.isFinite(value),
+		)
+	) {
+		return undefined;
+	}
+	return {
+		kind: "subagent",
+		provider: message.provider,
+		model: message.model,
+		usage,
+		note: agentName,
+	};
 }
 
 /** 把 token 数缩写成 1.2k / 3M 形式。 */
