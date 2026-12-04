@@ -1,0 +1,125 @@
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { StringEnum } from "@earendil-works/pi-ai";
+import { Type, type Static } from "typebox";
+import type { AgentScope } from "./agents.js";
+import { THINKING_LEVELS } from "./model-config.js";
+import { DEFAULT_CHAIN_TIMEOUT_MS, DEFAULT_MAX_OUTPUT_CHARS, DEFAULT_MAX_PREVIOUS_CHARS, DEFAULT_TIMEOUT_MS, MAX_CHAIN_TIMEOUT_MS, MAX_TIMEOUT_MS, MIN_TIMEOUT_MS } from "./constants.js";
+import { formatDuration } from "./format.js";
+
+const TaskThinkingSchema = StringEnum(THINKING_LEVELS, {
+	description: "按本任务难度选择思考等级，不得高于主会话；优先于调用级 thinking。省略时侦查默认为 low，其他角色为 medium，并按主会话上限封顶。",
+});
+
+const TaskItem = Type.Object({
+	agent: Type.String({ description: "Name of the agent to invoke" }),
+	task: Type.String({ description: "Task to delegate to the agent" }),
+	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
+	thinking: Type.Optional(TaskThinkingSchema),
+});
+
+const ChainItem = Type.Object({
+	agent: Type.String({ description: "Name of the agent to invoke" }),
+	task: Type.String({ description: "Task with optional {previous} placeholder for prior output" }),
+	id: Type.Optional(
+		Type.String({
+			description:
+				"Optional unique id for this step's output; later steps can reference it as {steps.id}. Allowed: letters, digits, _, ., -.",
+		}),
+	),
+	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
+	thinking: Type.Optional(TaskThinkingSchema),
+});
+
+const AgentScopeSchema = StringEnum(["user", "project", "both"] as const, {
+	description: 'Which agent directories to use. Default: "user". Use "both" to include project-local agents.',
+	default: "user",
+});
+
+/**
+ * `params` 的类型来源随宿主版本变化。
+ *
+ * Pi 1.5 起工具参数校验换到 `@earendil-works/pi-schema`，`StringEnum` 的返回类型
+ * 不再是 TypeBox 的 `TUnsafe<T>`，`Static` 在部分 tsconfig 下退化成 `{}`。
+ * 运行期生成的仍是 `{type:"string", enum:[...]}`，校验结果正确；这里只把类型
+ * 收回声明式的联合类型，不改变任何运行行为。
+ */
+const AGENT_SCOPES: readonly AgentScope[] = ["user", "project", "both"];
+
+export function asAgentScope(value: unknown): AgentScope {
+	return AGENT_SCOPES.includes(value as AgentScope) ? (value as AgentScope) : "user";
+}
+
+export function asThinkingLevel(value: unknown): ThinkingLevel | undefined {
+	return THINKING_LEVELS.includes(value as ThinkingLevel) ? (value as ThinkingLevel) : undefined;
+}
+
+/**
+ * 宿主授权用的环境变量名：只有宿主显式把它设为 true 时，
+ * 才允许跳过项目级 agent 的确认。
+ *
+ * 该授权刻意不由工具参数提供：confirmProjectAgents 是模型可控输入，
+ * 模型传 false 只表示“本次调用请求跳过确认”，本身不是可信授权。
+ */
+export const SubagentParams = Type.Object({
+	agent: Type.Optional(Type.String({ description: "Name of the agent to invoke (for single mode)" })),
+	task: Type.Optional(Type.String({ description: "Task to delegate (for single mode)" })),
+	tasks: Type.Optional(Type.Array(TaskItem, { description: "Array of {agent, task} for parallel execution" })),
+	chain: Type.Optional(Type.Array(ChainItem, { description: "Array of {agent, task} for sequential execution" })),
+	agentScope: Type.Optional(AgentScopeSchema),
+	confirmProjectAgents: Type.Optional(
+		Type.Boolean({
+			description:
+				"Request to skip the project-agent confirmation for this call. Default: true. " +
+				"This is model-controlled input, not a trusted authorization: the skip only takes effect when the host sets PI_SUBAGENT_TRUST_PROJECT_AGENTS=true.",
+			default: true,
+		}),
+	),
+	// No schema defaults: an omitted override must preserve per-agent configuration.
+	maxOutputChars: Type.Optional(
+		Type.Number({
+			description: `Override the max characters returned per agent. Omit to use the agent configuration, falling back to ${DEFAULT_MAX_OUTPUT_CHARS}.`,
+		}),
+	),
+	maxPreviousChars: Type.Optional(
+		Type.Number({
+			description: `Override the max characters passed between chain steps. Omit to use the previous agent configuration, falling back to ${DEFAULT_MAX_PREVIOUS_CHARS}.`,
+		}),
+	),
+	timeoutMs: Type.Optional(
+		Type.Number({
+			minimum: MIN_TIMEOUT_MS,
+			maximum: MAX_TIMEOUT_MS,
+			description: `单次子代理的超时毫秒数（所有模式共用），范围 ${MIN_TIMEOUT_MS}–${MAX_TIMEOUT_MS}；省略时 ${formatDuration(DEFAULT_TIMEOUT_MS)}。`,
+		}),
+	),
+	worktree: Type.Optional(
+		Type.Boolean({
+			description:
+				"是否在临时 git worktree 中运行。改动会提交到新分支并在结果中返回分支名与合并命令；仅对 git 仓库有效。",
+		}),
+	),
+	acceptance: Type.Optional(
+		Type.Boolean({
+			description:
+				"是否执行 agent 的 verify 验收。省略或 true 都执行；false 仅在宿主设置 PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE=true 时生效。",
+		}),
+	),
+	chainTimeoutMs: Type.Optional(
+		Type.Number({
+			minimum: MIN_TIMEOUT_MS,
+			maximum: MAX_CHAIN_TIMEOUT_MS,
+			description: `整条链的总时限毫秒数（仅 chain 模式），省略时 ${formatDuration(DEFAULT_CHAIN_TIMEOUT_MS)}；每一步仍受 timeoutMs 限制。`,
+		}),
+	),
+	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process (single mode)" })),
+	model: Type.Optional(
+		Type.String({
+			minLength: 1,
+			description:
+				"覆盖本次调用的模型（适用于所有执行模式）；省略时继承主会话当前模型。接受 provider/id，可带 :thinking 后缀，后缀等级受主会话上限封顶。",
+		}),
+	),
+	thinking: Type.Optional(TaskThinkingSchema),
+});
+
+export type SubagentParamsType = Static<typeof SubagentParams>;

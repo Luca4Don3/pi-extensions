@@ -1,0 +1,85 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { discoverAgents } from "./agents.js";
+import { ARTIFACT_MAX_AGE_DAYS_ENV, artifactMaxAgeMs, artifactRoot } from "./artifact.js";
+import { MAX_COST_ENV, MAX_TOKENS_ENV, resolveBudget } from "./budget.js";
+import { collectArtifactStats, formatDoctorReport } from "./doctor.js";
+import { SKIP_ACCEPTANCE_ENV, readSubagentDepth, resolveMaxDepth } from "./env.js";
+import { MAX_CONCURRENCY_ENV, resolveSharedConcurrency, sharedLimiter } from "./limiter.js";
+import { lintAgents } from "./lint.js";
+import { checkModel } from "./model-check.js";
+import { MODEL_SCOPE_ENV, resolveModelScope } from "./model-scope.js";
+
+export function registerDoctorCommand(pi: ExtensionAPI): void {
+	pi.registerCommand("subagent-doctor", {
+		description: "检查 subagent 的 agent、并发、嵌套与结果落盘配置",
+		handler: async (_args, ctx) => {
+			const discovery = discoverAgents(ctx.cwd, "both");
+			const toolNames = new Set((pi.getAllTools?.() ?? []).map((tool) => tool.name));
+			const issues = lintAgents(discovery.agents, toolNames);
+			const budget = resolveBudget();
+			const modelScope = resolveModelScope(
+				process.env,
+				ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
+			);
+			const auditMaxAgeDays = Math.round(artifactMaxAgeMs() / 86400000);
+			const registryModels = ctx.modelRegistry?.getAll?.() ?? [];
+			const candidates = registryModels.map((model) => ({ provider: model.provider, id: model.id }));
+			if (candidates.length > 0) {
+				for (const agent of discovery.agents) {
+					const agentModel = agent.model?.trim();
+					if (!agentModel || agentModel.toLowerCase() === "inherit") continue;
+					const check = checkModel(agentModel, candidates);
+					if (!check.ok) issues.push({ agent: agent.name, message: check.message ?? "模型不可用" });
+				}
+			}
+			const report = formatDoctorReport({
+				cwd: ctx.cwd,
+				agents: discovery.agents,
+				projectAgentsDir: discovery.projectAgentsDir,
+				maxConcurrency: {
+					raw: process.env[MAX_CONCURRENCY_ENV],
+					effective: resolveSharedConcurrency(),
+					active: sharedLimiter.active,
+					queued: sharedLimiter.queued,
+				},
+				depth: { current: readSubagentDepth(), max: resolveMaxDepth() },
+				artifacts: await collectArtifactStats(artifactRoot()),
+				issues,
+				conflicts: discovery.conflicts,
+				environment: [
+					{
+						key: MAX_CONCURRENCY_ENV,
+						raw: process.env[MAX_CONCURRENCY_ENV],
+						effective: String(resolveSharedConcurrency()),
+					},
+					{
+						key: MAX_COST_ENV,
+						raw: process.env[MAX_COST_ENV],
+						effective: budget?.maxCostUsd !== undefined ? `$${budget.maxCostUsd}` : "未限制",
+					},
+					{
+						key: MAX_TOKENS_ENV,
+						raw: process.env[MAX_TOKENS_ENV],
+						effective: budget?.maxTokens !== undefined ? String(budget.maxTokens) : "未限制",
+					},
+					{
+						key: MODEL_SCOPE_ENV,
+						raw: process.env[MODEL_SCOPE_ENV],
+						effective: modelScope?.join(", ") ?? "未限制",
+					},
+					{
+						key: ARTIFACT_MAX_AGE_DAYS_ENV,
+						raw: process.env[ARTIFACT_MAX_AGE_DAYS_ENV],
+						effective: `${auditMaxAgeDays} 天`,
+					},
+					{
+						key: SKIP_ACCEPTANCE_ENV,
+						raw: process.env[SKIP_ACCEPTANCE_ENV],
+						effective: process.env[SKIP_ACCEPTANCE_ENV] === "true" ? "允许跳过验收" : "不允许",
+					},
+				],
+			});
+			ctx.ui.notify(report, "info");
+		},
+	});
+}

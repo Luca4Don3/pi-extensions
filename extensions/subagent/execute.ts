@@ -1,0 +1,568 @@
+import { discoverAgents, type AgentConfig, type AgentScope } from "./agents.js";
+import type { AgentToolResult } from "@earendil-works/pi-agent-core";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+	DEFAULT_MAX_OUTPUT_CHARS,
+	DEFAULT_MAX_PREVIOUS_CHARS,
+	DEFAULT_CHAIN_TIMEOUT_MS,
+	MAX_CHAIN_TIMEOUT_MS,
+	MAX_CONCURRENCY,
+	MAX_PARALLEL_TASKS,
+	DEFAULT_TIMEOUT_MS,
+	MAX_TIMEOUT_MS,
+	MIN_TIMEOUT_MS,
+} from "./constants.js";
+import {
+	compactResultForDetails,
+	compactText,
+	formatAvailableAgents,
+	formatDuration,
+	withArtifactNote,
+	withWorktreeNote,
+} from "./format.js";
+import { ALLOWED_AGENTS_ENV, SKIP_ACCEPTANCE_ENV, readAllowedAgents, readSubagentDepth, readTrustProjectAgents, resolveMaxDepth } from "./env.js";
+import { addUsage, budgetExceeded, resolveBudget, type BudgetUsage } from "./budget.js";
+import { findDeniedModel, resolveModelScope } from "./model-scope.js";
+import { checkModel } from "./model-check.js";
+import { renderChainTask, validateChainSteps } from "./chain.js";
+import { asAgentScope, asThinkingLevel, type SubagentParamsType } from "./params.js";
+import { runSingleAgent } from "./runner.js";
+import type { AcceptanceExec } from "./acceptance.js";
+import { isFailedResult, type OnUpdateCallback, type RecordUsage, type RunControls, type SingleResult, type SubagentDetails } from "./types.js";
+import { aggregateUsage, createUsageStats, formatUsageStats } from "./usage.js";
+import { getFinalOutput } from "./message-output.js";
+import { mapWithConcurrencyLimit } from "./concurrency.js";
+import { resolveModelConfig, type ResolvedModelConfig } from "./model-config.js";
+
+export async function executeSubagent(
+	pi: ExtensionAPI,
+	params: SubagentParamsType,
+	signal: AbortSignal | undefined,
+	onUpdate: OnUpdateCallback | undefined,
+	ctx: ExtensionContext,
+): Promise<AgentToolResult<SubagentDetails>> {
+
+			const agentScope: AgentScope = asAgentScope(params.agentScope);
+			// 结果落盘按会话隔离；旧版宿主缺少该方法时跳过落盘。
+			const sessionId = ctx.sessionManager?.getSessionId?.();
+			const discovery = discoverAgents(ctx.cwd, agentScope);
+			const agents = discovery.agents;
+			const confirmProjectAgents = params.confirmProjectAgents ?? true;
+			const requestedMaxOutputChars = params.maxOutputChars;
+			const requestedMaxPreviousChars = params.maxPreviousChars;
+			const maxOutputChars = Math.max(
+				200,
+				Math.min(12000, Math.floor(requestedMaxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS)),
+			);
+			const maxPreviousChars = Math.max(
+				400,
+				Math.min(16000, Math.floor(requestedMaxPreviousChars ?? DEFAULT_MAX_PREVIOUS_CHARS)),
+			);
+			const requestedTimeout = params.timeoutMs;
+			// 每个任务的实际超时：调用参数 > agent frontmatter > 默认值。
+			const resolveTimeout = (agentName: string): number => {
+				const configured = agents.find((item) => item.name === agentName)?.timeoutMs;
+				const requested = requestedTimeout ?? configured ?? DEFAULT_TIMEOUT_MS;
+				return Number.isFinite(requested)
+					? Math.max(MIN_TIMEOUT_MS, Math.min(MAX_TIMEOUT_MS, Math.floor(requested)))
+					: DEFAULT_TIMEOUT_MS;
+			};
+			const requestedChainTimeout = params.chainTimeoutMs;
+			const chainTimeoutMs = Number.isFinite(requestedChainTimeout)
+				? Math.max(
+						MIN_TIMEOUT_MS,
+						Math.min(MAX_CHAIN_TIMEOUT_MS, Math.floor(requestedChainTimeout as number)),
+					)
+				: DEFAULT_CHAIN_TIMEOUT_MS;
+			const getAgentOutputLimit = (agentName: string) => {
+				const configured = agents.find((a) => a.name === agentName)?.maxOutputChars;
+				return Math.max(200, Math.min(12000, Math.floor(requestedMaxOutputChars ?? configured ?? maxOutputChars)));
+			};
+			const getResultOutputLimit = (result: SingleResult) =>
+				Math.max(200, Math.min(12000, Math.floor(requestedMaxOutputChars ?? result.maxOutputChars ?? maxOutputChars)));
+			const getAgentPreviousLimit = (agentName: string) => {
+				const configured = agents.find((a) => a.name === agentName)?.maxPreviousChars;
+				return Math.max(400, Math.min(16000, Math.floor(requestedMaxPreviousChars ?? configured ?? maxPreviousChars)));
+			};
+
+			const hasChain = (params.chain?.length ?? 0) > 0;
+			const hasTasks = (params.tasks?.length ?? 0) > 0;
+			const hasSingle = Boolean(params.agent && params.task);
+			const modeCount = Number(hasChain) + Number(hasTasks) + Number(hasSingle);
+
+			const makeDetails =
+				(mode: "single" | "parallel" | "chain") =>
+				(results: SingleResult[]): SubagentDetails => ({
+					mode,
+					agentScope,
+					projectAgentsDir: discovery.projectAgentsDir,
+					// Keep only compact summaries in tool details too. The main agent should not receive
+					// or persist full subagent transcripts unless a separate explicit workflow is added.
+					results: results.map((r) => compactResultForDetails(r, getResultOutputLimit(r))),
+				});
+
+			// Pi 1.8.0+ 提供 appendUsage：子代理用量计入父会话 footer 与会话成本统计。
+			// 旧版宿主没有该方法，保持“仅展示在工具详情中”的行为。
+			const recordUsage: RecordUsage | undefined =
+				typeof pi.appendUsage === "function" ? (record) => pi.appendUsage(record) : undefined;
+			// 验收命令走宿主 exec（不经模型），以便继承超时、取消与输出上限语义。
+			const execAcceptance: AcceptanceExec = (command, args, options) => pi.exec(command, args, options);
+			// 单次调用的累计用量预算；达到上限后拒绝启动新任务，不停止已运行任务。
+			const budget = resolveBudget();
+			const spent: BudgetUsage = { costUsd: 0, tokens: 0 };
+			// 验收关闭是模型可控参数，必须由宿主环境变量显式授权。
+			const skipAcceptance =
+				params.acceptance === false && process.env[SKIP_ACCEPTANCE_ENV] === "true";
+
+			// 嵌套深度：主会话为 0；达到上限时在启动任何子进程前拒绝。
+			const depth = readSubagentDepth();
+			const maxDepth = resolveMaxDepth();
+			if (maxDepth > 0 && depth >= maxDepth) {
+				return {
+					content: [
+						{
+							type: "text",
+							text: `嵌套深度已达上限 ${maxDepth}（当前 ${depth}），拒绝再启动子代理。可用 PI_SUBAGENT_MAX_DEPTH 调整，0 表示不限制。`,
+						},
+					],
+					details: makeDetails("single")([]),
+					isError: true,
+				};
+			}
+
+			// 白名单只通过环境变量传入子代理进程；未设置表示不限制。
+			const allowedSubagents = readAllowedAgents();
+			if (allowedSubagents !== undefined) {
+				const requested = new Set<string>();
+				if (params.agent) requested.add(params.agent);
+				if (params.tasks) for (const task of params.tasks) requested.add(task.agent);
+				if (params.chain) for (const step of params.chain) requested.add(step.agent);
+				const denied = [...requested].filter((name) => !allowedSubagents.includes(name));
+				if (denied.length > 0) {
+					return {
+						content: [
+							{
+								type: "text",
+								text: `当前 agent 仅允许派发: ${allowedSubagents.join(", ")}；拒绝: ${denied.join(", ")}。`,
+							},
+						],
+						details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
+						isError: true,
+					};
+				}
+			}
+
+			// 信任边界：环境配置非法在使用前显式失败，不回显原值。
+			let hostTrustsProjectAgents = false;
+			try {
+				hostTrustsProjectAgents = readTrustProjectAgents(process.env);
+			} catch (error) {
+				return {
+					content: [{ type: "text", text: `配置错误：${(error as Error).message}` }],
+					details: makeDetails("single")([]),
+					isError: true,
+				};
+			}
+
+			// 本地定制：启动前统一解析每个任务的模型与思考等级（含角色默认、
+			// 主会话上限封顶与 :thinking 后缀），任一端越界都在启动子进程前失败，
+			// 避免链式执行到一半才发现等级不可用。
+			let modelConfigs: ResolvedModelConfig[];
+			try {
+				// 兼容旧宿主：getThinkingLevel 在较新的 Pi 上才提供；缺失时给出明确错误，
+				// 而不是让子进程启动后才发现没有等级上限。
+				const parentThinking =
+					ctx.thinkingLevel ??
+					(typeof pi.getThinkingLevel === "function" ? pi.getThinkingLevel() : undefined);
+				if (!parentThinking) {
+					throw new Error("无法确认主会话的思考等级，拒绝启动子代理。");
+				}
+				const parentModelConfig = {
+					model: ctx.model,
+					thinkingLevel: parentThinking,
+				};
+				const resolveTaskConfig = (agent: string, thinking?: unknown) => {
+					const agentModel = agents.find((item) => item.name === agent)?.model;
+					return resolveModelConfig(
+						parentModelConfig,
+						{
+							model: params.model ?? agentModel,
+							thinking: asThinkingLevel(thinking) ?? asThinkingLevel(params.thinking),
+						},
+						agent,
+					);
+				};
+				modelConfigs = hasChain
+					? params.chain!.map((step) => resolveTaskConfig(step.agent, step.thinking))
+					: hasTasks
+						? params.tasks!.map((task) => resolveTaskConfig(task.agent, task.thinking))
+						: [resolveTaskConfig(params.agent ?? "")];
+				// 模型作用域：在启动任何子进程前拒绝越界模型，模型参数无法绕过。
+				const parentModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+				const modelScope = resolveModelScope(process.env, parentModel);
+				const deniedModel = findDeniedModel(
+					modelConfigs.map((config) => config.model),
+					modelScope,
+				);
+				if (deniedModel) {
+					throw new Error(
+						`模型 ${deniedModel} 不在允许范围（${modelScope!.join(", ")}）。可用 PI_SUBAGENT_ALLOWED_MODELS 调整。`,
+					);
+				}
+				// 模型存在性：启动前解析宿主 registry，避免拼写错误浪费一次子进程启动。
+				const registryModels = ctx.modelRegistry?.getAll?.() ?? [];
+				if (registryModels.length > 0) {
+					const candidates = registryModels.map((entry) => ({ provider: entry.provider, id: entry.id }));
+					for (const config of modelConfigs) {
+						const check = checkModel(config.model, candidates);
+						if (!check.ok) throw new Error(check.message);
+					}
+				}
+			} catch (error) {
+				return {
+					content: [{ type: "text", text: (error as Error).message }],
+					details: makeDetails("single")([]),
+					isError: true,
+				};
+			}
+
+			if (modeCount !== 1) {
+				const available = formatAvailableAgents(agents);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Invalid parameters. Provide exactly one mode.\nAvailable agents: ${available}`,
+						},
+					],
+					details: makeDetails("single")([]),
+				};
+			}
+
+			// confirmProjectAgents:false 只是模型请求跳过确认；只有宿主显式授权才真正跳过。
+			// 未设置或 false 一律按需确认：有 UI 询问，无 UI 拒绝，不静默放行。
+			const maySkipProjectConfirm = confirmProjectAgents === false && hostTrustsProjectAgents;
+			if ((agentScope === "project" || agentScope === "both") && !maySkipProjectConfirm) {
+				const requestedAgentNames = new Set<string>();
+				if (params.chain) for (const step of params.chain) requestedAgentNames.add(step.agent);
+				if (params.tasks) for (const t of params.tasks) requestedAgentNames.add(t.agent);
+				if (params.agent) requestedAgentNames.add(params.agent);
+
+				const projectAgentsRequested = Array.from(requestedAgentNames)
+					.map((name) => agents.find((a) => a.name === name))
+					.filter((a): a is AgentConfig => a?.source === "project");
+
+				if (projectAgentsRequested.length > 0) {
+					if (!ctx.hasUI) return {
+						content: [{ type: "text", text: "拒绝执行：项目 agent 需要确认，但当前没有可用 UI。" }],
+						details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
+						isError: true,
+					};
+					const names = projectAgentsRequested.map((a) => a.name).join(", ");
+					const dir = discovery.projectAgentsDir ?? "(unknown)";
+					const ok = await ctx.ui.confirm(
+						"Run project-local agents?",
+						`Agents: ${names}\nSource: ${dir}\n\nProject agents are repo-controlled. Only continue for trusted repositories.`,
+					);
+					if (!ok)
+						return {
+							content: [{ type: "text", text: "Canceled: project-local agents not approved." }],
+							isError: true,
+							details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
+						};
+				}
+			}
+
+			if (params.chain && params.chain.length > 0) {
+				const chainError = validateChainSteps(params.chain);
+				if (chainError) {
+					return {
+						content: [{ type: "text", text: chainError }],
+						details: makeDetails("chain")([]),
+						isError: true,
+					};
+				}
+				const results: SingleResult[] = [];
+				let previousOutput = "";
+				const stepOutputs = new Map<string, string>();
+				// 整条链共享一个总时限，避免多步累加把主代理卡住数小时。
+				const chainDeadline = Date.now() + chainTimeoutMs;
+
+				for (let i = 0; i < params.chain.length; i++) {
+					const step = params.chain[i];
+					const taskWithContext = renderChainTask(step.task, previousOutput, stepOutputs);
+
+					// Create update callback that includes all previous results
+					const chainUpdate: OnUpdateCallback | undefined = onUpdate
+						? (partial) => {
+								// Combine completed results with current streaming result
+								const currentResult = partial.details?.results[0];
+								if (currentResult) {
+									const allResults = [...results, currentResult];
+									onUpdate({
+										content: partial.content,
+										details: makeDetails("chain")(allResults),
+									});
+								}
+							}
+						: undefined;
+
+					const remainingMs = chainDeadline - Date.now();
+					if (remainingMs <= 0) {
+						return {
+							content: [
+								{
+									type: "text",
+									text: `Chain stopped before step ${i + 1} (${step.agent}): 超过总时限 ${formatDuration(chainTimeoutMs)}。`,
+								},
+							],
+							details: makeDetails("chain")(results),
+							isError: true,
+						};
+					}
+					const budgetReason = budgetExceeded(budget, spent);
+					if (budgetReason) {
+						return {
+							content: [
+								{
+									type: "text",
+									text: `Chain stopped before step ${i + 1} (${step.agent}): ${budgetReason}。`,
+								},
+							],
+							details: makeDetails("chain")(results),
+							isError: true,
+						};
+					}
+					const stepOutputLimit = getAgentOutputLimit(step.agent);
+					const result = await runSingleAgent(
+						ctx.cwd,
+						agents,
+						step.agent,
+						taskWithContext,
+						step.cwd,
+						i + 1,
+						signal,
+						chainUpdate,
+						makeDetails("chain"),
+						modelConfigs[i],
+						stepOutputLimit,
+						{ recordUsage, timeoutMs: Math.min(resolveTimeout(step.agent), remainingMs), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree },
+					);
+					results.push(result);
+					addUsage(spent, result.usage);
+
+					const isError = isFailedResult(result);
+					if (isError) {
+						const errorMsg =
+							result.errorMessage || result.stderr || getFinalOutput(result.messages) || "(无输出)";
+						const compactErrorMsg = compactText(errorMsg, getResultOutputLimit(result), "error output");
+						const kind = result.failureKind || result.stopReason || "error";
+						return {
+							content: [
+								{
+									type: "text",
+									text: withWorktreeNote(
+										withArtifactNote(
+											`Chain stopped at step ${i + 1} (${step.agent}, ${kind}): ${compactErrorMsg}`,
+											result,
+										),
+										result,
+									),
+								},
+							],
+							details: makeDetails("chain")(results),
+							isError: true,
+						};
+					}
+					previousOutput = compactText(getFinalOutput(result.messages), getAgentPreviousLimit(step.agent), "previous step output");
+					if (step.id) {
+						stepOutputs.set(
+							step.id.trim(),
+							compactText(getFinalOutput(result.messages), getAgentPreviousLimit(step.agent), "step output"),
+						);
+					}
+				}
+				const lastResult = results[results.length - 1];
+				const finalOutput = compactText(getFinalOutput(lastResult.messages), getResultOutputLimit(lastResult), "subagent output");
+				return {
+					content: [{ type: "text", text: withWorktreeNote(withArtifactNote(finalOutput || "(无输出)", lastResult), lastResult) }],
+					details: makeDetails("chain")(results),
+				};
+			}
+
+			if (params.tasks && params.tasks.length > 0) {
+				if (params.tasks.length > MAX_PARALLEL_TASKS)
+					return {
+						content: [
+							{
+								type: "text",
+								text: `Too many parallel tasks (${params.tasks.length}). Max is ${MAX_PARALLEL_TASKS}.`,
+							},
+						],
+						details: makeDetails("parallel")([]),
+					};
+
+				// Track all results for streaming updates
+				const allResults: SingleResult[] = new Array(params.tasks.length);
+
+				// Initialize placeholder results
+				for (let i = 0; i < params.tasks.length; i++) {
+					allResults[i] = {
+						agent: params.tasks[i].agent,
+						agentSource: "unknown",
+						task: params.tasks[i].task,
+						exitCode: -1, // -1 = still running
+						messages: [],
+						stderr: "",
+						usage: createUsageStats(),
+						maxOutputChars: getAgentOutputLimit(params.tasks[i].agent),
+					};
+				}
+
+				const emitParallelUpdate = () => {
+					if (onUpdate) {
+						const running = allResults.filter((r) => r.exitCode === -1).length;
+						const done = allResults.filter((r) => r.exitCode !== -1).length;
+						onUpdate({
+							content: [
+								{ type: "text", text: `Parallel: ${done}/${allResults.length} done, ${running} running...` },
+							],
+							details: makeDetails("parallel")([...allResults]),
+						});
+					}
+				};
+
+				let results: SingleResult[];
+				try {
+					results = await mapWithConcurrencyLimit(params.tasks, MAX_CONCURRENCY, async (t, index, combinedSignal) => {
+						const budgetReason = budgetExceeded(budget, spent);
+						if (budgetReason) {
+							const skipped: SingleResult = {
+								agent: t.agent,
+								agentSource: "unknown",
+								task: t.task,
+								exitCode: 1,
+								messages: [],
+								stderr: "",
+								usage: createUsageStats(),
+								stopReason: "budget",
+								failureKind: "budget",
+								errorMessage: `${budgetReason}，未启动该任务`,
+							};
+							allResults[index] = skipped;
+							emitParallelUpdate();
+							return skipped;
+						}
+						const result = await runSingleAgent(
+							ctx.cwd,
+							agents,
+							t.agent,
+							t.task,
+							t.cwd,
+							undefined,
+							combinedSignal,
+							// 保留各子任务最新输出与用量，取消后也要更新最终状态。
+							(partial) => {
+								if (partial.details?.results[0]) {
+									allResults[index] = partial.details.results[0];
+									emitParallelUpdate();
+								}
+							},
+							makeDetails("parallel"),
+							modelConfigs[index],
+							getAgentOutputLimit(t.agent),
+							{ recordUsage, timeoutMs: resolveTimeout(t.agent), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree },
+						);
+						allResults[index] = result;
+						addUsage(spent, result.usage);
+						emitParallelUpdate();
+						return result;
+					}, signal);
+				} catch {
+					for (const result of allResults) {
+						if (result.exitCode !== -1) continue;
+						result.exitCode = 1;
+						result.stopReason = "aborted";
+						result.failureKind = "aborted";
+						result.errorMessage = "子任务未启动，调度已停止";
+					}
+					const details = makeDetails("parallel")(allResults);
+					if (signal?.aborted) throw Object.assign(new Error("Subagent was aborted"), { details, usage: aggregateUsage(allResults) });
+					return {
+						content: [{ type: "text", text: "并行任务执行异常，已停止调度并等待运行中子任务取消；请检查启动配置与工作目录。" }],
+						details,
+						isError: true,
+					};
+				}
+
+				// 普通非零结果不触发共享取消，但总体仍必须标记失败。
+				const succeeded = (r: SingleResult) => !isFailedResult(r);
+				const successCount = results.filter(succeeded).length;
+				const summaries = results.map((r) => {
+					const output = getFinalOutput(r.messages);
+					const preview = output.slice(0, 100) + (output.length > 100 ? "..." : "");
+					const kind = r.failureKind || r.stopReason || "error";
+					return `[${r.agent}] ${succeeded(r) ? "completed" : `failed (${kind})`}: ${preview || "(no output)"}`;
+				});
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Parallel: ${successCount}/${results.length} succeeded\n\n${summaries.join("\n\n")}`,
+						},
+					],
+					details: makeDetails("parallel")(results),
+					isError: successCount !== results.length,
+				};
+			}
+
+			if (params.agent && params.task) {
+				const budgetReason = budgetExceeded(budget, spent);
+				if (budgetReason) {
+					return {
+						content: [{ type: "text", text: `未启动子代理：${budgetReason}。` }],
+						details: makeDetails("single")([]),
+						isError: true,
+					};
+				}
+				const result = await runSingleAgent(
+					ctx.cwd,
+					agents,
+					params.agent,
+					params.task,
+					params.cwd,
+					undefined,
+					signal,
+					onUpdate,
+					makeDetails("single"),
+					modelConfigs[0],
+					getAgentOutputLimit(params.agent),
+					{ recordUsage, timeoutMs: resolveTimeout(params.agent ?? ""), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree },
+				);
+				addUsage(spent, result.usage);
+				const isError = isFailedResult(result);
+				if (isError) {
+					const errorMsg =
+						result.errorMessage || result.stderr || getFinalOutput(result.messages) || "(no output)";
+					const compactErrorMsg = compactText(errorMsg, getResultOutputLimit(result), "error output");
+					const kind = result.failureKind || result.stopReason || "failed";
+					return {
+						content: [{ type: "text", text: withWorktreeNote(withArtifactNote(`Agent ${kind}: ${compactErrorMsg}`, result), result) }],
+						details: makeDetails("single")([result]),
+						isError: true,
+					};
+				}
+				const finalOutput = compactText(getFinalOutput(result.messages), getResultOutputLimit(result), "subagent output");
+				return {
+					content: [{ type: "text", text: withWorktreeNote(withArtifactNote(finalOutput || "(no output)", result), result) }],
+					details: makeDetails("single")([result]),
+				};
+			}
+
+			const available = formatAvailableAgents(agents);
+			return {
+				content: [{ type: "text", text: `Invalid parameters. Available agents: ${available}` }],
+				details: makeDetails("single")([]),
+			};
+
+}
