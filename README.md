@@ -240,9 +240,11 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 启动前校验：调用前用宿主模型 registry 校验解析出的模型。未知模型会列出相近候选；裸 id 在多个 provider 下存在时要求写 `provider/id`；校验失败不会启动子进程。
 
+用量预算：宿主可用 `PI_SUBAGENT_MAX_COST_USD` 与 `PI_SUBAGENT_MAX_TOKENS` 为单次调用设置上限，累计本次调用中各子任务报告的成本与 token。达到上限后，chain 的下一步或 parallel 的后续任务不再启动，返回 `failureKind: "budget"`；已经运行的任务不会被停止。未设置或非法值表示不限制。
+
 环境隔离：子进程默认继承父进程环境。agent frontmatter 可用 `unsetEnv`（逗号分隔）在启动前移除指定变量；代码控制的 `PI_SUBAGENT_DEPTH` / `PI_SUBAGENT_ALLOWED_AGENTS` 不会被覆盖。不要移除模型调用所需的凭据变量，否则子代理无法运行。
 
-失败分类：结果详情的 `failureKind` 区分 `spawn`（无法启动）、`timeout`、`aborted`、`empty`（无文本输出）、`model`（模型返回 error）、`output`（输出超限）、`runtime`（其他异常）、`acceptance`（验收命令未通过）。错误文本与并行摘要也会带上分类，便于决定重试、缩小任务还是放弃。
+失败分类：结果详情的 `failureKind` 区分 `spawn`（无法启动）、`timeout`、`aborted`、`empty`（无文本输出）、`model`（模型返回 error）、`output`（输出超限）、`runtime`（其他异常）、`acceptance`（验收命令未通过）、`budget`（用量预算耗尽）。错误文本与并行摘要也会带上分类，便于决定重试、缩小任务还是放弃。
 
 验收命令：agent frontmatter 可声明 `verify`，子代理正常完成后在相同工作目录执行该命令（默认 5 分钟超时，可用 `verifyTimeoutMs` 调整，最大 15 分钟）。命令只来自 agent 定义，模型无法传入；项目级 agent 的 `verify` 受项目信任确认保护。非 0 退出或超时会把任务判为失败（`failureKind: "acceptance"`），错误文本附带退出码与输出尾部。
 

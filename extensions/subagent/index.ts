@@ -38,6 +38,7 @@ import {
 import { renderChainTask, validateChainSteps } from "./chain.js";
 import { findDeniedModel, resolveModelScope } from "./model-scope.js";
 import { checkModel } from "./model-check.js";
+import { addUsage, budgetExceeded, resolveBudget, type BudgetUsage } from "./budget.js";
 import { lintAgents } from "./lint.js";
 import { collectArtifactStats, formatDoctorReport } from "./doctor.js";
 import { LineBuffer, TailBuffer, MessageBuffer, ToolIdBuffer } from "./output-buffer.js";
@@ -281,6 +282,7 @@ type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => void;
  * - output：输出/去重超过容量
  * - runtime：其他执行异常
  * - acceptance：agent 声明的验收命令未通过
+ * - budget：单次调用的成本/用量预算已耗尽
  */
 export type FailureKind =
 	| "spawn"
@@ -290,7 +292,8 @@ export type FailureKind =
 	| "model"
 	| "output"
 	| "runtime"
-	| "acceptance";
+	| "acceptance"
+	| "budget";
 
 /** Pi 1.8.0+ 的用量上报入口；旧版宿主没有 `pi.appendUsage`，不会提供回调。 */
 type RecordUsage = (record: SubagentUsageRecord) => void;
@@ -385,7 +388,8 @@ function isFailedResult(result: SingleResult): boolean {
 		result.stopReason === "aborted" ||
 		result.stopReason === "timeout" ||
 		result.stopReason === "empty" ||
-		result.stopReason === "acceptance"
+		result.stopReason === "acceptance" ||
+		result.stopReason === "budget"
 	);
 }
 
@@ -967,6 +971,9 @@ export default function (pi: ExtensionAPI) {
 				typeof pi.appendUsage === "function" ? (record) => pi.appendUsage(record) : undefined;
 			// 验收命令走宿主 exec（不经模型），以便继承超时、取消与输出上限语义。
 			const execAcceptance: AcceptanceExec = (command, args, options) => pi.exec(command, args, options);
+			// 单次调用的累计用量预算；达到上限后拒绝启动新任务，不停止已运行任务。
+			const budget = resolveBudget();
+			const spent: BudgetUsage = { costUsd: 0, tokens: 0 };
 
 			// 嵌套深度：主会话为 0；达到上限时在启动任何子进程前拒绝。
 			const depth = readSubagentDepth();
@@ -1174,6 +1181,19 @@ export default function (pi: ExtensionAPI) {
 							isError: true,
 						};
 					}
+					const budgetReason = budgetExceeded(budget, spent);
+					if (budgetReason) {
+						return {
+							content: [
+								{
+									type: "text",
+									text: `Chain stopped before step ${i + 1} (${step.agent}): ${budgetReason}。`,
+								},
+							],
+							details: makeDetails("chain")(results),
+							isError: true,
+						};
+					}
 					const stepOutputLimit = getAgentOutputLimit(step.agent);
 					const result = await runSingleAgent(
 						ctx.cwd,
@@ -1190,6 +1210,7 @@ export default function (pi: ExtensionAPI) {
 						{ recordUsage, timeoutMs: Math.min(timeoutMs, remainingMs), sessionId, exec: execAcceptance },
 					);
 					results.push(result);
+					addUsage(spent, result.usage);
 
 					const isError = isFailedResult(result);
 					if (isError) {
@@ -1272,6 +1293,24 @@ export default function (pi: ExtensionAPI) {
 				let results: SingleResult[];
 				try {
 					results = await mapWithConcurrencyLimit(params.tasks, MAX_CONCURRENCY, async (t, index, combinedSignal) => {
+						const budgetReason = budgetExceeded(budget, spent);
+						if (budgetReason) {
+							const skipped: SingleResult = {
+								agent: t.agent,
+								agentSource: "unknown",
+								task: t.task,
+								exitCode: 1,
+								messages: [],
+								stderr: "",
+								usage: createUsageStats(),
+								stopReason: "budget",
+								failureKind: "budget",
+								errorMessage: `${budgetReason}，未启动该任务`,
+							};
+							allResults[index] = skipped;
+							emitParallelUpdate();
+							return skipped;
+						}
 						const result = await runSingleAgent(
 							ctx.cwd,
 							agents,
@@ -1293,6 +1332,7 @@ export default function (pi: ExtensionAPI) {
 							{ recordUsage, timeoutMs, sessionId, exec: execAcceptance },
 						);
 						allResults[index] = result;
+						addUsage(spent, result.usage);
 						emitParallelUpdate();
 						return result;
 					}, signal);
@@ -1335,6 +1375,14 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (params.agent && params.task) {
+				const budgetReason = budgetExceeded(budget, spent);
+				if (budgetReason) {
+					return {
+						content: [{ type: "text", text: `未启动子代理：${budgetReason}。` }],
+						details: makeDetails("single")([]),
+						isError: true,
+					};
+				}
 				const result = await runSingleAgent(
 					ctx.cwd,
 					agents,
@@ -1349,6 +1397,7 @@ export default function (pi: ExtensionAPI) {
 					getAgentOutputLimit(params.agent),
 					{ recordUsage, timeoutMs, sessionId, exec: execAcceptance },
 				);
+				addUsage(spent, result.usage);
 				const isError = isFailedResult(result);
 				if (isError) {
 					const errorMsg =
