@@ -48,7 +48,7 @@ fs.mkdirSync(resolve(".temp"), { recursive: true });
 const dir = fs.mkdtempSync(join(resolve(".temp"), "subagent-chain-"));
 const agentsDir = join(dir, ".pi", "agents");
 fs.mkdirSync(agentsDir, { recursive: true });
-fs.writeFileSync(join(agentsDir, "echo.md"), `---\nname: echo\ndescription: echo\n---\nprompt\n`);
+fs.writeFileSync(join(agentsDir, "echo.md"), `---\nname: echo\ndescription: echo\ntools: read\n---\nprompt\n`);
 
 const ctx = {
 	cwd: dir,

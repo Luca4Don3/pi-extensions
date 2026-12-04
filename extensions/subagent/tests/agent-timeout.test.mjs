@@ -28,7 +28,7 @@ fs.mkdirSync(agentsDir, { recursive: true });
 for (const name of ["slow", "override"]) {
 	fs.writeFileSync(
 		join(agentsDir, `${name}.md`),
-		`---\nname: ${name}\ndescription: timeout fixture\ntimeoutMs: 1000\n---\nprompt\n`,
+		`---\nname: ${name}\ndescription: timeout fixture\ntools: read\ntimeoutMs: 1000\n---\nprompt\n`,
 	);
 }
 

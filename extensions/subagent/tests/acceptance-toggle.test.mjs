@@ -28,7 +28,7 @@ const agentsDir = join(dir, ".pi", "agents");
 fs.mkdirSync(agentsDir, { recursive: true });
 fs.writeFileSync(
 	join(agentsDir, "verify-fail.md"),
-	`---\nname: verify-fail\ndescription: toggle fixture\nverify: sh -c "exit 3"\n---\nprompt\n`,
+	`---\nname: verify-fail\ndescription: toggle fixture\ntools: read\nverify: sh -c "exit 3"\n---\nprompt\n`,
 );
 
 const ctx = {

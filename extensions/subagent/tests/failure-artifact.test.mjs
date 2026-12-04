@@ -27,7 +27,7 @@ fs.mkdirSync(agentsDir, { recursive: true });
 for (const name of ["empty", "sleeper", "model-error", "big", "chain-slow"]) {
 	fs.writeFileSync(
 		join(agentsDir, `${name}.md`),
-		`---\nname: ${name}\ndescription: offline failure fixture\n---\nfixture prompt\n`,
+		`---\nname: ${name}\ndescription: offline failure fixture\ntools: read\n---\nfixture prompt\n`,
 	);
 }
 
