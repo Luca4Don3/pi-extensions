@@ -1,0 +1,144 @@
+/**
+ * 资源继承（上下文文件 / 技能 / 扩展）测试。
+ */
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test, { after } from "node:test";
+import { createJiti } from "jiti";
+
+const jiti = createJiti(import.meta.url);
+const agentsModule = await jiti.import(new URL("../agents.ts", import.meta.url).pathname);
+const indexModule = await jiti.import(new URL("../index.ts", import.meta.url).pathname);
+const lintModule = await jiti.import(new URL("../lint.ts", import.meta.url).pathname);
+const doctorModule = await jiti.import(new URL("../doctor.ts", import.meta.url).pathname);
+
+fs.mkdirSync(resolve(".temp"), { recursive: true });
+const dir = fs.mkdtempSync(join(resolve(".temp"), "subagent-resources-"));
+const agentsDir = join(dir, ".pi", "agents");
+fs.mkdirSync(agentsDir, { recursive: true });
+const writeAgent = (name, extra) =>
+	fs.writeFileSync(join(agentsDir, `${name}.md`), `---\nname: ${name}\ndescription: ${name} fixture\n${extra}---\nprompt\n`);
+writeAgent("minimal", "tools: read\ninheritContextFiles: false\nskills: inherit\nextensions: none\n");
+writeAgent("default-res", "tools: read\n");
+writeAgent("nested", "tools: read, subagent\nextensions: none\n");
+
+test("frontmatter 解析三种资源开关", () => {
+	const { agents } = agentsModule.discoverAgents(dir, "project");
+	const find = (name) => agents.find((agent) => agent.name === name);
+	assert.equal(find("minimal")?.inheritContextFiles, false);
+	assert.equal(find("minimal")?.skills, "inherit");
+	assert.equal(find("minimal")?.extensions, "none");
+	assert.equal(find("default-res")?.inheritContextFiles, undefined);
+	assert.equal(find("default-res")?.skills, undefined);
+	assert.equal(find("default-res")?.extensions, undefined);
+});
+
+test("extensions: none + subagent 工具产生 lint 警告", () => {
+	const agents = [
+		{ name: "nested", description: "d", source: "user", filePath: "/x", systemPrompt: "", tools: ["read", "subagent"], extensions: "none" },
+	];
+	const issues = lintModule.lintAgents(agents, new Set(["read", "subagent"]));
+	assert.ok(issues.some((issue) => /extensions: none 与 tools 含 subagent 冲突/.test(issue.message)));
+});
+
+test("doctor 显示资源开关", () => {
+	const report = doctorModule.formatDoctorReport({
+		cwd: "/repo",
+		agents: [
+			{
+				name: "minimal",
+				description: "d",
+				source: "user",
+				filePath: "/x",
+				systemPrompt: "",
+				inheritContextFiles: false,
+				skills: "inherit",
+				extensions: "none",
+			},
+		],
+		projectAgentsDir: null,
+		maxConcurrency: { raw: undefined, effective: 4, active: 0, queued: 0 },
+		depth: { current: 0, max: 2 },
+		artifacts: { root: "/tmp/x", sessions: 0, files: 0, bytes: 0 },
+	});
+	assert.match(report, /context=none/);
+	assert.match(report, /skills=inherit/);
+	assert.match(report, /extensions=none/);
+});
+
+const tools = [];
+indexModule.default({
+	registerTool: (tool) => tools.push(tool),
+	getThinkingLevel: () => "medium",
+	registerCommand: () => {},
+	exec: async () => ({ code: 0, stdout: "", stderr: "", killed: false }),
+});
+const tool = tools[0];
+
+const ctx = {
+	cwd: dir,
+	model: { provider: "test", id: "offline" },
+	thinkingLevel: "medium",
+	hasUI: true,
+	ui: { confirm: async () => true },
+	sessionManager: { getSessionId: () => "test-session-resources" },
+};
+const previousArgv1 = process.argv[1];
+function withScript(code) {
+	const script = join(dir, `child-${Math.random().toString(36).slice(2)}.cjs`);
+	fs.writeFileSync(script, code);
+	process.argv[1] = script;
+	return () => {
+		process.argv[1] = previousArgv1;
+	};
+}
+after(() => {
+	process.argv[1] = previousArgv1;
+	fs.rmSync(dir, { recursive: true, force: true });
+	fs.rmSync(join(tmpdir(), "pi-subagent-outputs", "test-session-resources"), { recursive: true, force: true });
+});
+const invoke = (agent) =>
+	tool.execute("id", { agent, task: "t", agentScope: "project", confirmProjectAgents: true }, undefined, undefined, ctx);
+const argvScript =
+	'console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:JSON.stringify(process.argv)}],usage:{input:1},stopReason:"stop"}}));';
+
+test("minimal：关闭上下文与扩展，继承技能", async () => {
+	const restore = withScript(argvScript);
+	try {
+		const r = await invoke("minimal");
+		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
+		assert.ok(argv.includes("--no-context-files"));
+		assert.equal(argv.includes("--no-skills"), false);
+		assert.ok(argv.includes("--no-extensions"));
+	} finally {
+		restore();
+	}
+});
+
+test("默认：不加载技能，继承上下文与扩展", async () => {
+	const restore = withScript(argvScript);
+	try {
+		const r = await invoke("default-res");
+		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
+		assert.ok(argv.includes("--no-skills"));
+		assert.equal(argv.includes("--no-context-files"), false);
+		assert.equal(argv.includes("--no-extensions"), false);
+	} finally {
+		restore();
+	}
+});
+
+test("嵌套角色：忽略 extensions: none 以保留 subagent 扩展", async () => {
+	const restore = withScript(argvScript);
+	try {
+		const r = await invoke("nested");
+		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
+		assert.equal(argv.includes("--no-extensions"), false);
+		assert.ok(argv.includes("--no-skills"));
+	} finally {
+		restore();
+	}
+});

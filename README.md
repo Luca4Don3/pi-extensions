@@ -270,10 +270,15 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | `verify` | 可选；子代理成功后执行的验收命令，失败判任务失败 |
 | `verifyTimeoutMs` | 可选；验收命令超时毫秒数，默认 5 分钟，最大 15 分钟 |
 | `unsetEnv` | 可选，逗号分隔；启动子进程前从环境中移除的变量名 |
+| `inheritContextFiles` | 可选；`false` 时不加载项目/全局 `AGENTS.md` |
+| `skills` | 可选；`inherit` 继承宿主技能，默认不加载 |
+| `extensions` | 可选；`none` 禁用扩展（与 `tools` 含 `subagent` 冲突时忽略） |
 | `model` | 可选；该 agent 的默认模型，`inherit` 表示父会话模型；调用参数可覆盖 |
 | `maxOutputChars` / `maxPreviousChars` | 回传主上下文的压缩上限 |
 
 工具集：`tools` 是启动时传给子进程的允许列表，**不是沙箱**。省略或写 `inherit` 表示继承宿主全部工具（包括扩展工具）；`tools: none` 表示不加载任何工具，适合纯推理/分类。建议按最小权限声明：只读用 `read, grep, find, ls`；需要跑测试再加 `bash`；只有需要改文件的角色才给 `edit, write`。`bash` 仍可执行任意命令，权限边界要靠角色和任务约束。
+
+资源继承：子进程默认读取项目/全局 `AGENTS.md`、加载宿主扩展，但不加载技能。可按 agent 调整：`inheritContextFiles: false` 隔离写给主代理的项目规则，适合纯侦查/分类；`skills: inherit` 让研究型 agent 使用宿主技能；`extensions: none` 减少启动开销与工具面，但 `tools` 含 `subagent` 时会忽略（否则嵌套不可用）。
 
 插件不内置角色，agent 完全由用户或项目定义。仓库在 `extensions/subagent/examples/agents/` 提供一组示例（scout / planner / coder / reviewer），需要手动复制到发现路径：
 
