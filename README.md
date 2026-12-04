@@ -306,6 +306,8 @@ cp extensions/subagent/examples/agents/*.md ~/.pi/agent/agents/
 
 这些判据由测试锁定（`extensions/subagent/tests/mock.test.mjs` 用例 8-11），防止将来退化成单向鼓励。
 
+关于 `systemPromptMode: replace` 的验证与不采纳结论，见 [docs/system-prompt-mode.md](docs/system-prompt-mode.md)。
+
 ---
 
 # Chinese Prompt
