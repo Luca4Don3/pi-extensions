@@ -472,6 +472,8 @@ async function runSingleAgentUnqueued(
 	// 本地定制：模型与思考等级由调用前解析（含角色默认与主会话上限封顶）。
 	args.push("--model", modelConfig.model, "--thinking", modelConfig.thinkingLevel);
 	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
+	// 空数组表示 tools: none；未声明表示继承宿主全部工具。
+	else if (agent.tools) args.push("--no-tools");
 
 	let tmpPromptDir: string | null = null;
 	let tmpPromptPath: string | null = null;

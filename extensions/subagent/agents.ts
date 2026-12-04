@@ -65,10 +65,22 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			continue;
 		}
 
-		const tools = frontmatter.tools
-			?.split(",")
-			.map((t: string) => t.trim())
-			.filter(Boolean);
+		// tools 三种语义：未声明/inherit = 继承宿主全部；none = 不加载工具；
+		// 其余为逗号分隔的白名单。空列表也可能来自 `tools:`，按 inherit 处理。
+		const toolsRaw = frontmatter.tools;
+		let tools: string[] | undefined;
+		if (typeof toolsRaw === "string") {
+			const value = toolsRaw.trim();
+			if (value.toLowerCase() === "none") {
+				tools = [];
+			} else if (value.toLowerCase() !== "inherit") {
+				const parsed = value
+					.split(",")
+					.map((t: string) => t.trim())
+					.filter(Boolean);
+				tools = parsed.length > 0 ? parsed : undefined;
+			}
+		}
 
 		const maxOutputChars = Number(frontmatter.maxOutputChars);
 		const maxPreviousChars = Number(frontmatter.maxPreviousChars);
@@ -93,7 +105,8 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 		agents.push({
 			name: frontmatter.name,
 			description: frontmatter.description,
-			tools: tools && tools.length > 0 ? tools : undefined,
+			// 保留空数组：它表示 none，而不是未声明。
+			tools,
 			model: frontmatter.model,
 			maxOutputChars: Number.isFinite(maxOutputChars) && maxOutputChars > 0 ? maxOutputChars : undefined,
 			maxPreviousChars: Number.isFinite(maxPreviousChars) && maxPreviousChars > 0 ? maxPreviousChars : undefined,

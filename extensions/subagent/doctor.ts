@@ -62,7 +62,9 @@ export async function collectArtifactStats(root: string): Promise<DoctorArtifact
 function formatAgent(agent: AgentConfig): string {
 	const parts = [`- ${agent.name} (${agent.source})`];
 	if (agent.model) parts.push(`model=${agent.model}`);
-	if (agent.tools?.length) parts.push(`tools=${agent.tools.join(",")}`);
+	if (agent.tools === undefined) parts.push("tools=全部（继承宿主）");
+	else if (agent.tools.length === 0) parts.push("tools=none");
+	else parts.push(`tools=${agent.tools.join(",")}`);
 	if (agent.allowedSubagents?.length) parts.push(`allowed=${agent.allowedSubagents.join(",")}`);
 	if (agent.verify) parts.push(`verify="${agent.verify}"`);
 	if (agent.verifyTimeoutMs) parts.push(`verifyTimeoutMs=${agent.verifyTimeoutMs}`);
