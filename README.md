@@ -265,13 +265,15 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | 字段 | 说明 |
 | --- | --- |
 | `name` / `description` | 必填，供模型选择 |
-| `tools` | 逗号分隔的工具白名单 |
+| `tools` | 工具白名单；`none` 表示无工具，`inherit` 或省略表示继承宿主全部工具 |
 | `allowed_subagents` | 可选，逗号分隔；限定该 agent 能派发的子代理角色 |
 | `verify` | 可选；子代理成功后执行的验收命令，失败判任务失败 |
 | `verifyTimeoutMs` | 可选；验收命令超时毫秒数，默认 5 分钟，最大 15 分钟 |
 | `unsetEnv` | 可选，逗号分隔；启动子进程前从环境中移除的变量名 |
 | `model` | 可选；该 agent 的默认模型，`inherit` 表示父会话模型；调用参数可覆盖 |
 | `maxOutputChars` / `maxPreviousChars` | 回传主上下文的压缩上限 |
+
+工具集：`tools` 是启动时传给子进程的允许列表，**不是沙箱**。省略或写 `inherit` 表示继承宿主全部工具（包括扩展工具）；`tools: none` 表示不加载任何工具，适合纯推理/分类。建议按最小权限声明：只读用 `read, grep, find, ls`；需要跑测试再加 `bash`；只有需要改文件的角色才给 `edit, write`。`bash` 仍可执行任意命令，权限边界要靠角色和任务约束。
 
 插件不内置角色，agent 完全由用户或项目定义。仓库在 `extensions/subagent/examples/agents/` 提供一组示例（scout / planner / coder / reviewer），需要手动复制到发现路径：
 
