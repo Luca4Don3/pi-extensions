@@ -39,6 +39,12 @@ export function lintAgents(
 				}
 			}
 		}
+		if (agent.extensions === "none" && agent.tools?.includes("subagent")) {
+			issues.push({
+				agent: agent.name,
+				message: "extensions: none 与 tools 含 subagent 冲突；运行时会忽略扩展禁用以保留嵌套能力。",
+			});
+		}
 	}
 	return issues;
 }

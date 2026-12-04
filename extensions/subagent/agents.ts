@@ -23,6 +23,12 @@ export interface AgentConfig {
 	verifyTimeoutMs?: number;
 	/** 启动子进程前从环境中移除的变量名。 */
 	unsetEnv?: string[];
+	/** 是否继承项目/全局 AGENTS.md；false 时传 --no-context-files。 */
+	inheritContextFiles?: boolean;
+	/** 技能继承：inherit 时不传 --no-skills；未设置表示不加载。 */
+	skills?: "inherit";
+	/** 扩展加载：none 时传 --no-extensions；未设置表示继承。 */
+	extensions?: "none";
 	systemPrompt: string;
 	source: "user" | "project";
 	filePath: string;
@@ -101,6 +107,17 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 						.map((key: string) => key.trim())
 						.filter(Boolean)
 				: [];
+		const inheritContextFilesRaw = frontmatter.inheritContextFiles;
+		const inheritContextFiles =
+			inheritContextFilesRaw !== undefined && String(inheritContextFilesRaw).toLowerCase() === "false"
+				? false
+				: undefined;
+		const skillsRaw = frontmatter.skills;
+		const skills =
+			typeof skillsRaw === "string" && skillsRaw.trim().toLowerCase() === "inherit" ? "inherit" : undefined;
+		const extensionsRaw = frontmatter.extensions;
+		const extensions =
+			typeof extensionsRaw === "string" && extensionsRaw.trim().toLowerCase() === "none" ? "none" : undefined;
 
 		agents.push({
 			name: frontmatter.name,
@@ -116,6 +133,9 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			verifyTimeoutMs:
 				Number.isFinite(verifyTimeoutMs) && verifyTimeoutMs >= 1000 ? verifyTimeoutMs : undefined,
 			unsetEnv: unsetEnv.length > 0 ? unsetEnv : undefined,
+			inheritContextFiles,
+			skills,
+			extensions,
 			systemPrompt: body,
 			source,
 			filePath,

@@ -468,7 +468,14 @@ async function runSingleAgentUnqueued(
 		};
 	}
 
-	const args: string[] = ["--mode", "json", "-p", "--no-session", "--no-skills", "--no-prompt-templates"];
+	const args: string[] = ["--mode", "json", "-p", "--no-session"];
+	// 子代理默认不加载技能；显式声明 skills: inherit 时才继承。
+	if (agent.skills !== "inherit") args.push("--no-skills");
+	args.push("--no-prompt-templates");
+	// 默认继承项目/全局 AGENTS.md；显式关闭时传 --no-context-files。
+	if (agent.inheritContextFiles === false) args.push("--no-context-files");
+	// extensions: none 与嵌套冲突：需要 subagent 工具时必须保留扩展加载。
+	if (agent.extensions === "none" && !agent.tools?.includes("subagent")) args.push("--no-extensions");
 	// 本地定制：模型与思考等级由调用前解析（含角色默认与主会话上限封顶）。
 	args.push("--model", modelConfig.model, "--thinking", modelConfig.thinkingLevel);
 	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));

@@ -68,6 +68,9 @@ function formatAgent(agent: AgentConfig): string {
 	if (agent.allowedSubagents?.length) parts.push(`allowed=${agent.allowedSubagents.join(",")}`);
 	if (agent.verify) parts.push(`verify="${agent.verify}"`);
 	if (agent.verifyTimeoutMs) parts.push(`verifyTimeoutMs=${agent.verifyTimeoutMs}`);
+	if (agent.skills === "inherit") parts.push("skills=inherit");
+	if (agent.inheritContextFiles === false) parts.push("context=none");
+	if (agent.extensions === "none") parts.push("extensions=none");
 	return parts.join(" · ");
 }
 
