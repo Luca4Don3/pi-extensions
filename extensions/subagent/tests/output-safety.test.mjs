@@ -115,7 +115,7 @@ const TASK_CTX = {model: {provider: 'test', id: 'test'}, thinkingLevel: 'medium'
 });
 const tool = tools[0];
 mkdirSync(join(dir, '.pi', 'agents'), {recursive: true});
-writeFileSync(join(dir, '.pi', 'agents', 'safety.md'), '---\nname: safety\ndescription: 测试\n---\n测试');
+writeFileSync(join(dir, '.pi', 'agents', 'safety.md'), '---\nname: safety\ndescription: 测试\ntools: read\n---\n测试');
 const params = {agent: 'safety', task: '测试', agentScope: 'project'};
 
 // 宿主授权辅助：只在测试内显式设置，结束一律恢复原状。

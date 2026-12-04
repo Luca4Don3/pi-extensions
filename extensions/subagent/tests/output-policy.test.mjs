@@ -20,7 +20,7 @@ fs.mkdirSync(agentsDir, { recursive: true });
 for (const [name, limit] of [["short", 1200], ["long", 1500], ["default", undefined]]) {
 	const config = limit === undefined ? "" : "maxOutputChars: " + limit + "\n";
 	fs.writeFileSync(join(agentsDir, name + ".md"),
-		"---\nname: " + name + "\ndescription: offline budget fixture\n" + config + "---\nfixture prompt\n");
+		"---\nname: " + name + "\ndescription: offline budget fixture\ntools: read\n" + config + "---\nfixture prompt\n");
 }
 const script = join(dir, "inspect-prompt.cjs");
 fs.writeFileSync(script, [

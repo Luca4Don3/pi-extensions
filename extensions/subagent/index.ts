@@ -36,6 +36,7 @@ import {
 	type AcceptanceResult,
 } from "./acceptance.js";
 import { renderChainTask, validateChainSteps } from "./chain.js";
+import { getWriteLock, inferWrites } from "./write-lock.js";
 import { findDeniedModel, MODEL_SCOPE_ENV, resolveModelScope } from "./model-scope.js";
 import { checkModel } from "./model-check.js";
 import { addUsage, budgetExceeded, MAX_COST_ENV, MAX_TOKENS_ENV, resolveBudget, type BudgetUsage } from "./budget.js";
@@ -481,8 +482,11 @@ async function runSingleAgent(
 			signal,
 		);
 	const limit = agents.find((item) => item.name === agentName)?.maxConcurrency;
-	if (!limit) return run();
-	return getAgentLimiter(agentName, limit).run(run, signal);
+	const withAgent = () => (limit ? getAgentLimiter(agentName, limit).run(run, signal) : run());
+	const agent = agents.find((item) => item.name === agentName);
+	if (!agent || !inferWrites(agent)) return withAgent();
+	// 写任务在同一仓库内串行；只读任务不取写锁。
+	return getWriteLock(cwd ?? defaultCwd).run(withAgent, signal);
 }
 
 async function runSingleAgentUnqueued(
