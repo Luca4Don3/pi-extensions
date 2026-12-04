@@ -26,7 +26,7 @@ import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.js";
 import { type ResolvedModelConfig, resolveModelConfig, THINKING_LEVELS } from "./model-config.js";
 import { waitForProcess } from "./process-lifecycle.js";
 import { getFinalOutput, hasTextOutput } from "./message-output.js";
-import { createSharedLimiter, mapWithConcurrencyLimit } from "./concurrency.js";
+import { createSharedLimiter, mapWithConcurrencyLimit, pruneIdleLimiters } from "./concurrency.js";
 import { appendAudit, artifactMaxAgeMs, artifactRoot, ARTIFACT_MAX_AGE_DAYS_ENV, cleanupArtifacts, shouldPersistOutput, writeArtifact } from "./artifact.js";
 import {
 	DEFAULT_ACCEPTANCE_TIMEOUT_MS,
@@ -357,6 +357,7 @@ const sharedLimiter = createSharedLimiter(resolveSharedConcurrency());
 // 按 agent 的 maxConcurrency 限制同一角色的并发；未设置时只受共享池限制。
 const agentLimiters = new Map<string, ReturnType<typeof createSharedLimiter>>();
 function getAgentLimiter(name: string, limit: number): ReturnType<typeof createSharedLimiter> {
+	pruneIdleLimiters(agentLimiters);
 	const key = `${name}:${limit}`;
 	let limiter = agentLimiters.get(key);
 	if (!limiter) {

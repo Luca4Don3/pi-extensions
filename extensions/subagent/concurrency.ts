@@ -66,6 +66,26 @@ export function createSharedLimiter(limit: number): SharedLimiter {
 	};
 }
 
+
+/**
+ * 清理空闲的 limiter 条目：只删除没有运行、也没有排队的项。
+ * 调用方在获取新条目时触发，阈值以下为 O(1)。
+ */
+export function pruneIdleLimiters<T extends { readonly active: number; readonly queued: number }>(
+	map: Map<string, T>,
+	maxEntries = 64,
+): number {
+	if (map.size <= maxEntries) return 0;
+	let removed = 0;
+	for (const [key, limiter] of map) {
+		if (limiter.active === 0 && limiter.queued === 0) {
+			map.delete(key);
+			removed++;
+		}
+	}
+	return removed;
+}
+
 export async function mapWithConcurrencyLimit<TIn, TOut>(
 	items: TIn[],
 	concurrency: number,
