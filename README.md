@@ -238,7 +238,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 进度更新：每个子代理的流式进度最多 10 次/秒；首次立即发送，中间更新合并，完成、失败或取消时强制刷新最终状态，避免快速事件流放大 TUI 重渲染。
 
-并行写入：只读任务可以并行；写任务（`writes: true`，或 `tools` 含 `edit`/`write`，或未声明 `tools`）在同一仓库内串行，避免互相覆盖、git 索引锁与测试干扰。仓库键向上查找最近的 `.git`，子目录共用同一把锁；只读角色应显式声明不含 `edit`/`write` 的 `tools`，或写 `writes: false`。
+并行写入：只读任务可以并行；写任务（`writes: true`，或 `tools` 含 `edit`/`write`，或未声明 `tools`）在同一仓库内串行，避免互相覆盖、git 索引锁与测试干扰。仓库键向上查找最近的 `.git`，子目录共用同一把锁；只读角色应显式声明不含 `edit`/`write` 的 `tools`，或写 `writes: false`。写锁只覆盖当前 Pi 进程：同时运行多个 Pi 进程写同一仓库时互不感知，仍可能冲突；需要跨进程隔离时使用独立 clone 或 worktree，或避免多进程并行写。
 
 嵌套限制：子代理进程通过 `PI_SUBAGENT_DEPTH` 记录层级，主会话为 0；默认最多 2 层，可用 `PI_SUBAGENT_MAX_DEPTH` 调整（0 表示不限制）。达到上限时会在启动任何子进程前拒绝。agent frontmatter 可用 `allowed_subagents`（或 `subagent_agents`）限定它能继续派发哪些角色，未设置表示不限制；白名单只对直接子代生效，不会沿链继承。
 
@@ -252,7 +252,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 失败分类：结果详情的 `failureKind` 区分 `spawn`（无法启动）、`timeout`、`aborted`、`empty`（无文本输出）、`model`（模型返回 error）、`output`（输出超限）、`runtime`（其他异常）、`acceptance`（验收命令未通过）、`budget`（用量预算耗尽）、`schema`（output: json 解析失败）。错误文本与并行摘要也会带上分类，便于决定重试、缩小任务还是放弃。
 
-验收命令：agent frontmatter 可声明 `verify`，子代理正常完成后在相同工作目录执行该命令（默认 5 分钟超时，可用 `verifyTimeoutMs` 调整，最大 15 分钟）。命令只来自 agent 定义，模型无法传入；项目级 agent 的 `verify` 受项目信任确认保护。非 0 退出或超时会把任务判为失败（`failureKind: "acceptance"`），错误文本附带退出码与输出尾部。调用参数 `acceptance: false` 默认无效，只有宿主设置 `PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE=true` 时才允许跳过。
+验收命令：agent frontmatter 可声明 `verify`，子代理正常完成后在相同工作目录执行该命令（默认 5 分钟超时，可用 `verifyTimeoutMs` 调整，最大 15 分钟）。命令只来自 agent 定义，模型无法传入；项目级 agent 的 `verify` 受项目信任确认保护。非 0 退出或超时会把任务判为失败（`failureKind: "acceptance"`），错误文本附带退出码与输出尾部。调用参数 `acceptance: false` 默认无效，只有宿主设置 `PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE=true` 时才允许跳过。验收命令在父进程环境执行，继承完整环境，不受 agent 的 `unsetEnv` 影响；不要把秘密放进任务文本或验收命令，也不要用验收命令做权限隔离。
 
 诊断命令：在 TUI 中执行 `/subagent-doctor`，查看 agent 数量与来源、并发池状态、嵌套深度、落盘目录与文件统计，以及静态配置检查（未知工具、无效的 `allowed_subagents`、不可用模型等）。
 
@@ -291,9 +291,9 @@ agent frontmatter 字段见下一节。
 | `name` / `description` | 必填，供模型选择 |
 | `tools` | 工具白名单；`none` 表示无工具，`inherit` 或省略表示继承宿主全部工具 |
 | `allowed_subagents` | 可选，逗号分隔；限定该 agent 能派发的子代理角色 |
-| `verify` | 可选；子代理成功后执行的验收命令，失败判任务失败 |
+| `verify` | 可选；子代理成功后执行的验收命令，在父进程环境执行，失败判任务失败 |
 | `verifyTimeoutMs` | 可选；验收命令超时毫秒数，默认 5 分钟，最大 15 分钟 |
-| `unsetEnv` | 可选，逗号分隔；启动子进程前从环境中移除的变量名 |
+| `unsetEnv` | 可选，逗号分隔；仅从子代理进程环境移除，不影响 `verify` 命令 |
 | `inheritContextFiles` | 可选；`false` 时不加载项目/全局 `AGENTS.md` |
 | `skills` | 可选；`inherit` 继承宿主技能，默认不加载 |
 | `extensions` | 可选；`none` 禁用扩展（与 `tools` 含 `subagent` 冲突时忽略） |
