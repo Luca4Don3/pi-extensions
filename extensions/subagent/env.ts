@@ -1,0 +1,63 @@
+import type { AgentConfig } from "./agents.js";
+
+/** 嵌套深度与白名单环境变量。 */
+export const DEPTH_ENV = "PI_SUBAGENT_DEPTH";
+export const MAX_DEPTH_ENV = "PI_SUBAGENT_MAX_DEPTH";
+export const ALLOWED_AGENTS_ENV = "PI_SUBAGENT_ALLOWED_AGENTS";
+export const SKIP_ACCEPTANCE_ENV = "PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE";
+const DEFAULT_MAX_DEPTH = 2;
+
+function readNonNegativeInt(raw: string | undefined): number | undefined {
+	if (!raw) return undefined;
+	const value = Number(raw.trim());
+	return Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
+/** 当前子代理深度；主会话为 0。 */
+export function readSubagentDepth(env: NodeJS.ProcessEnv = process.env): number {
+	return readNonNegativeInt(env[DEPTH_ENV]) ?? 0;
+}
+
+/** 允许的最大嵌套深度；0 表示不限制。 */
+export function resolveMaxDepth(env: NodeJS.ProcessEnv = process.env): number {
+	return readNonNegativeInt(env[MAX_DEPTH_ENV]) ?? DEFAULT_MAX_DEPTH;
+}
+
+/** 当前子代理允许派发的 agent 列表；未设置表示不限制。 */
+export function readAllowedAgents(env: NodeJS.ProcessEnv = process.env): string[] | undefined {
+	const raw = env[ALLOWED_AGENTS_ENV]?.trim();
+	if (!raw) return undefined;
+	const allowed = raw
+		.split(",")
+		.map((name) => name.trim())
+		.filter(Boolean);
+	return allowed.length > 0 ? allowed : undefined;
+}
+
+/** 构造子进程环境：深度 +1，并把本 agent 的白名单传给下一层。 */
+export function buildChildEnvironment(
+	agent: { allowedSubagents?: string[]; unsetEnv?: string[] },
+	depth: number,
+	base: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = { ...base };
+	// 先按 agent 声明移除变量，再写入代码控制的嵌套变量，后者不可被 unsetEnv 覆盖。
+	for (const key of agent.unsetEnv ?? []) delete env[key];
+	env[DEPTH_ENV] = String(depth + 1);
+	// 空字符串表示下一层不受白名单限制，避免继承上一层无关的名单。
+	env[ALLOWED_AGENTS_ENV] = agent.allowedSubagents?.join(",") ?? "";
+	return env;
+}
+
+export const TRUST_PROJECT_AGENTS_ENV = "PI_SUBAGENT_TRUST_PROJECT_AGENTS";
+
+/** 读取宿主授权；未设置视为未授权；非法值显式报错且不回显原值。 */
+export function readTrustProjectAgents(env: Record<string, string | undefined> = process.env): boolean {
+	const raw = env[TRUST_PROJECT_AGENTS_ENV];
+	if (raw === undefined) return false;
+	const value = raw.trim();
+	if (value !== "true" && value !== "false") {
+		throw new Error(`${TRUST_PROJECT_AGENTS_ENV} 必须为 true 或 false`);
+	}
+	return value === "true";
+}

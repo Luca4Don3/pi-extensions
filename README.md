@@ -21,10 +21,30 @@
 pi-extensions/
 ├── extensions/
 │   ├── subagent/
-│   │   ├── index.ts              # 工具入口
+│   │   ├── index.ts              # 工具入口与公共导出
+│   │   ├── execute.ts            # 单/并行/链调度
+│   │   ├── runner.ts             # 子进程启动、超时、落盘、审计
+│   │   ├── render.ts             # TUI 渲染
+│   │   ├── commands.ts           # /subagent-doctor
+│   │   ├── params.ts             # 工具参数 schema
+│   │   ├── types.ts              # 共享类型
+│   │   ├── constants.ts          # 固定上限
+│   │   ├── format.ts             # 压缩与格式化
+│   │   ├── env.ts                # 深度/白名单/信任环境变量
+│   │   ├── limiter.ts            # 共享与 per-agent 并发池
+│   │   ├── write-lock.ts         # 跨进程写锁
+│   │   ├── worktree.ts           # opt-in worktree
+│   │   ├── acceptance.ts         # 验收命令
+│   │   ├── artifact.ts           # 落盘、审计与清理
+│   │   ├── budget.ts             # 成本/用量预算
+│   │   ├── chain.ts              # 链式占位符
+│   │   ├── doctor.ts             # 诊断报告
+│   │   ├── lint.ts               # agent 静态检查
+│   │   ├── model-check.ts        # 模型存在性
+│   │   ├── model-scope.ts        # 模型作用域
 │   │   ├── agents.ts             # agent 发现
-│   │   ├── model-config.ts       # 模型与思考等级解析
-│   │   ├── concurrency.ts        # 并发调度
+│   │   ├── model-config.ts       # 模型与思考等级
+│   │   ├── concurrency.ts        # limiter 基础
 │   │   ├── output-buffer.ts      # 输出缓冲与去重
 │   │   ├── process-lifecycle.ts  # 子进程生命周期
 │   │   ├── spawn-failure.ts      # 启动失败诊断
