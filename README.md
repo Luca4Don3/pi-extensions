@@ -260,6 +260,24 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 用量与成本：每条子 agent 的 assistant 消息都会通过 `pi.appendUsage()` 记入父会话（Pi 1.8.0+），底部状态栏与 `/session` 的 token、成本统计因此包含子 agent 消耗；该记录不进入 LLM 上下文。工具详情里的用量展示保持不变。宿主没有该方法（旧版 Pi）时自动跳过上报，其余行为不变。
 
+## 配置速查
+
+环境变量（宿主级）：
+
+| 变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `PI_SUBAGENT_TRUST_PROJECT_AGENTS` | 未设置 | 只接受严格 `true`/`false`；为 `true` 时允许模型跳过项目 agent 确认 |
+| `PI_SUBAGENT_MAX_CONCURRENCY` | `4` | 进程级共享并发池，范围 1–16 |
+| `PI_SUBAGENT_MAX_DEPTH` | `2` | 最大嵌套深度，`0` 表示不限 |
+| `PI_SUBAGENT_DEPTH` | `0` | 当前层级，由插件写入子进程，不建议手动设置 |
+| `PI_SUBAGENT_ALLOWED_AGENTS` | 未设置 | 当前层可派发的 agent，由插件写入子进程 |
+| `PI_SUBAGENT_ALLOWED_MODELS` | 未设置 | 模型作用域，逗号分隔 `provider/id` glob，支持 `inherit` |
+| `PI_SUBAGENT_MAX_COST_USD` | 未设置 | 单次调用的累计成本上限 |
+| `PI_SUBAGENT_MAX_TOKENS` | 未设置 | 单次调用的累计 token 上限 |
+| `PI_SUBAGENT_ARTIFACT_DIR` | 系统临时目录 | 结果落盘根目录 |
+
+agent frontmatter 字段见下一节。
+
 ## 配置 agent
 
 子 agent 由 `~/.pi/agent/agents/*.md`（用户级）和 `.pi/agents/*.md`（项目级）定义，frontmatter 支持：
@@ -276,6 +294,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | `skills` | 可选；`inherit` 继承宿主技能，默认不加载 |
 | `extensions` | 可选；`none` 禁用扩展（与 `tools` 含 `subagent` 冲突时忽略） |
 | `model` | 可选；该 agent 的默认模型，`inherit` 表示父会话模型；调用参数可覆盖 |
+| `timeoutMs` | 可选；该 agent 的默认运行超时，调用参数可覆盖 |
 | `maxOutputChars` / `maxPreviousChars` | 回传主上下文的压缩上限 |
 
 工具集：`tools` 是启动时传给子进程的允许列表，**不是沙箱**。省略或写 `inherit` 表示继承宿主全部工具（包括扩展工具）；`tools: none` 表示不加载任何工具，适合纯推理/分类。建议按最小权限声明：只读用 `read, grep, find, ls`；需要跑测试再加 `bash`；只有需要改文件的角色才给 `edit, write`。`bash` 仍可执行任意命令，权限边界要靠角色和任务约束。

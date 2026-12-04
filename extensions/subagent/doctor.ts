@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { AgentConfig } from "./agents.js";
+import type { AgentConfig, AgentConflict } from "./agents.js";
 import type { AgentLintIssue } from "./lint.js";
 
 export interface DoctorArtifactStats {
@@ -19,6 +19,8 @@ export interface DoctorInput {
 	artifacts: DoctorArtifactStats;
 	/** 静态检查发现的问题。 */
 	issues?: AgentLintIssue[];
+	/** 同名 agent 被覆盖的记录。 */
+	conflicts?: AgentConflict[];
 }
 
 function formatBytes(bytes: number): string {
@@ -68,6 +70,7 @@ function formatAgent(agent: AgentConfig): string {
 	if (agent.allowedSubagents?.length) parts.push(`allowed=${agent.allowedSubagents.join(",")}`);
 	if (agent.verify) parts.push(`verify="${agent.verify}"`);
 	if (agent.verifyTimeoutMs) parts.push(`verifyTimeoutMs=${agent.verifyTimeoutMs}`);
+	if (agent.timeoutMs) parts.push(`timeoutMs=${agent.timeoutMs}`);
 	if (agent.skills === "inherit") parts.push("skills=inherit");
 	if (agent.inheritContextFiles === false) parts.push("context=none");
 	if (agent.extensions === "none") parts.push("extensions=none");
@@ -107,6 +110,12 @@ export function formatDoctorReport(input: DoctorInput): string {
 	if (input.issues?.length) {
 		lines.push("", "配置问题:");
 		for (const issue of input.issues) lines.push(`- ${issue.agent}: ${issue.message}`);
+	}
+	if (input.conflicts?.length) {
+		lines.push("", "同名覆盖:");
+		for (const conflict of input.conflicts) {
+			lines.push(`- ${conflict.name}: ${conflict.winnerSource} 覆盖 ${conflict.overriddenSource}`);
+		}
 	}
 	return lines.join("\n");
 }

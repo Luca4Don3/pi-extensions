@@ -23,6 +23,8 @@ export interface AgentConfig {
 	verifyTimeoutMs?: number;
 	/** 启动子进程前从环境中移除的变量名。 */
 	unsetEnv?: string[];
+	/** 该 agent 的默认运行超时；调用参数可覆盖。 */
+	timeoutMs?: number;
 	/** 是否继承项目/全局 AGENTS.md；false 时传 --no-context-files。 */
 	inheritContextFiles?: boolean;
 	/** 技能继承：inherit 时不传 --no-skills；未设置表示不加载。 */
@@ -34,9 +36,17 @@ export interface AgentConfig {
 	filePath: string;
 }
 
+export interface AgentConflict {
+	name: string;
+	overriddenSource: "user" | "project";
+	winnerSource: "user" | "project";
+}
+
 export interface AgentDiscoveryResult {
 	agents: AgentConfig[];
 	projectAgentsDir: string | null;
+	/** 同名 agent 被另一 scope 覆盖的记录（仅 agentScope: "both"）。 */
+	conflicts: AgentConflict[];
 }
 
 function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig[] {
@@ -118,6 +128,8 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 		const extensionsRaw = frontmatter.extensions;
 		const extensions =
 			typeof extensionsRaw === "string" && extensionsRaw.trim().toLowerCase() === "none" ? "none" : undefined;
+		const timeoutMsRaw = Number(frontmatter.timeoutMs);
+		const timeoutMs = Number.isFinite(timeoutMsRaw) && timeoutMsRaw >= 1000 ? timeoutMsRaw : undefined;
 
 		agents.push({
 			name: frontmatter.name,
@@ -133,6 +145,7 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			verifyTimeoutMs:
 				Number.isFinite(verifyTimeoutMs) && verifyTimeoutMs >= 1000 ? verifyTimeoutMs : undefined,
 			unsetEnv: unsetEnv.length > 0 ? unsetEnv : undefined,
+			timeoutMs,
 			inheritContextFiles,
 			skills,
 			extensions,
@@ -173,17 +186,23 @@ export function discoverAgents(cwd: string, scope: AgentScope): AgentDiscoveryRe
 	const projectAgents = scope === "user" || !projectAgentsDir ? [] : loadAgentsFromDir(projectAgentsDir, "project");
 
 	const agentMap = new Map<string, AgentConfig>();
+	const conflicts: AgentConflict[] = [];
 
 	if (scope === "both") {
 		for (const agent of userAgents) agentMap.set(agent.name, agent);
-		for (const agent of projectAgents) agentMap.set(agent.name, agent);
+		for (const agent of projectAgents) {
+			if (agentMap.has(agent.name)) {
+				conflicts.push({ name: agent.name, overriddenSource: "user", winnerSource: "project" });
+			}
+			agentMap.set(agent.name, agent);
+		}
 	} else if (scope === "user") {
 		for (const agent of userAgents) agentMap.set(agent.name, agent);
 	} else {
 		for (const agent of projectAgents) agentMap.set(agent.name, agent);
 	}
 
-	return { agents: Array.from(agentMap.values()), projectAgentsDir };
+	return { agents: Array.from(agentMap.values()), projectAgentsDir, conflicts };
 }
 
 export function formatAgentList(agents: AgentConfig[], maxItems: number): { text: string; remaining: number } {
