@@ -100,12 +100,19 @@ export function parseStructuredOutput(text: string): unknown {
 	} catch {
 		// 继续尝试围栏形式。
 	}
-	const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-	if (fenced) {
-		try {
-			return JSON.parse(fenced[1]);
-		} catch {
-			// 落到下面的统一错误。
+	// 手动剥离围栏，避免正则回溯（CodeQL 会标记 ReDoS）。
+	if (trimmed.startsWith("```")) {
+		const firstNewline = trimmed.indexOf("\n");
+		const end = trimmed.lastIndexOf("```");
+		if (firstNewline > 0 && end > firstNewline) {
+			const header = trimmed.slice(3, firstNewline).trim().toLowerCase();
+			if (header === "" || header === "json") {
+				try {
+					return JSON.parse(trimmed.slice(firstNewline + 1, end).trim());
+				} catch {
+					// 落到下面的统一错误。
+				}
+			}
 		}
 	}
 	throw new Error("无法解析为 JSON");
