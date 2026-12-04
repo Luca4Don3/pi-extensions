@@ -25,6 +25,10 @@ export interface AgentConfig {
 	unsetEnv?: string[];
 	/** 该 agent 的默认运行超时；调用参数可覆盖。 */
 	timeoutMs?: number;
+	/** 输出格式要求：json 时父进程会校验最终文本。 */
+	output?: "json";
+	/** 同一 agent 的最大并发数；未设置表示仅受共享池限制。 */
+	maxConcurrency?: number;
 	/** 是否继承项目/全局 AGENTS.md；false 时传 --no-context-files。 */
 	inheritContextFiles?: boolean;
 	/** 技能继承：inherit 时不传 --no-skills；未设置表示不加载。 */
@@ -130,6 +134,12 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			typeof extensionsRaw === "string" && extensionsRaw.trim().toLowerCase() === "none" ? "none" : undefined;
 		const timeoutMsRaw = Number(frontmatter.timeoutMs);
 		const timeoutMs = Number.isFinite(timeoutMsRaw) && timeoutMsRaw >= 1000 ? timeoutMsRaw : undefined;
+		const outputRaw = frontmatter.output;
+		const output =
+			typeof outputRaw === "string" && outputRaw.trim().toLowerCase() === "json" ? "json" : undefined;
+		const maxConcurrencyRaw = Number(frontmatter.maxConcurrency);
+		const maxConcurrency =
+			Number.isInteger(maxConcurrencyRaw) && maxConcurrencyRaw > 0 ? maxConcurrencyRaw : undefined;
 
 		agents.push({
 			name: frontmatter.name,
@@ -146,6 +156,8 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 				Number.isFinite(verifyTimeoutMs) && verifyTimeoutMs >= 1000 ? verifyTimeoutMs : undefined,
 			unsetEnv: unsetEnv.length > 0 ? unsetEnv : undefined,
 			timeoutMs,
+			output,
+			maxConcurrency,
 			inheritContextFiles,
 			skills,
 			extensions,

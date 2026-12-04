@@ -27,7 +27,7 @@ import { type ResolvedModelConfig, resolveModelConfig, THINKING_LEVELS } from ".
 import { waitForProcess } from "./process-lifecycle.js";
 import { getFinalOutput, hasTextOutput } from "./message-output.js";
 import { createSharedLimiter, mapWithConcurrencyLimit } from "./concurrency.js";
-import { artifactRoot, cleanupArtifacts, shouldPersistOutput, writeArtifact } from "./artifact.js";
+import { appendAudit, artifactMaxAgeMs, artifactRoot, ARTIFACT_MAX_AGE_DAYS_ENV, cleanupArtifacts, shouldPersistOutput, writeArtifact } from "./artifact.js";
 import {
 	DEFAULT_ACCEPTANCE_TIMEOUT_MS,
 	runAcceptance,
@@ -36,9 +36,9 @@ import {
 	type AcceptanceResult,
 } from "./acceptance.js";
 import { renderChainTask, validateChainSteps } from "./chain.js";
-import { findDeniedModel, resolveModelScope } from "./model-scope.js";
+import { findDeniedModel, MODEL_SCOPE_ENV, resolveModelScope } from "./model-scope.js";
 import { checkModel } from "./model-check.js";
-import { addUsage, budgetExceeded, resolveBudget, type BudgetUsage } from "./budget.js";
+import { addUsage, budgetExceeded, MAX_COST_ENV, MAX_TOKENS_ENV, resolveBudget, type BudgetUsage } from "./budget.js";
 import { lintAgents } from "./lint.js";
 import { collectArtifactStats, formatDoctorReport } from "./doctor.js";
 import { LineBuffer, TailBuffer, MessageBuffer, ToolIdBuffer } from "./output-buffer.js";
@@ -90,6 +90,25 @@ function buildSubagentOutputPolicy(maxOutputChars: number): string {
 		"- JSON 字段名（如 status/summary/changed）可用英文，字段值中的描述性文本使用中文。",
 		"- 保持纯中文正文风格，中英混杂时立即回到中文。",
 	].join("\n");
+}
+
+/** 解析 output: json 的输出；允许常见的 Markdown JSON 围栏。 */
+export function parseStructuredOutput(text: string): unknown {
+	const trimmed = text.trim();
+	try {
+		return JSON.parse(trimmed);
+	} catch {
+		// 继续尝试围栏形式。
+	}
+	const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+	if (fenced) {
+		try {
+			return JSON.parse(fenced[1]);
+		} catch {
+			// 落到下面的统一错误。
+		}
+	}
+	throw new Error("无法解析为 JSON");
 }
 
 function formatDuration(ms: number): string {
@@ -189,6 +208,8 @@ interface SingleResult {
 	/** 完整输出较大时落盘的文件路径。 */
 	artifactPath?: string;
 	artifactTruncated?: boolean;
+	/** output: json 校验通过后的解析结果。 */
+	structuredOutput?: unknown;
 	/** agent 声明的验收命令结果；未声明时为空。 */
 	acceptance?: AcceptanceResult;
 	step?: number;
@@ -283,6 +304,7 @@ type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => void;
  * - runtime：其他执行异常
  * - acceptance：agent 声明的验收命令未通过
  * - budget：单次调用的成本/用量预算已耗尽
+ * - schema：agent 要求 JSON 输出但解析失败
  */
 export type FailureKind =
 	| "spawn"
@@ -293,7 +315,8 @@ export type FailureKind =
 	| "output"
 	| "runtime"
 	| "acceptance"
-	| "budget";
+	| "budget"
+	| "schema";
 
 /** Pi 1.8.0+ 的用量上报入口；旧版宿主没有 `pi.appendUsage`，不会提供回调。 */
 type RecordUsage = (record: SubagentUsageRecord) => void;
@@ -314,6 +337,18 @@ export function resolveSharedConcurrency(env: NodeJS.ProcessEnv = process.env): 
 
 const sharedLimiter = createSharedLimiter(resolveSharedConcurrency());
 
+// 按 agent 的 maxConcurrency 限制同一角色的并发；未设置时只受共享池限制。
+const agentLimiters = new Map<string, ReturnType<typeof createSharedLimiter>>();
+function getAgentLimiter(name: string, limit: number): ReturnType<typeof createSharedLimiter> {
+	const key = `${name}:${limit}`;
+	let limiter = agentLimiters.get(key);
+	if (!limiter) {
+		limiter = createSharedLimiter(limit);
+		agentLimiters.set(key, limiter);
+	}
+	return limiter;
+}
+
 // 启动时清理过期落盘文件：避免系统临时目录无限增长；失败不影响加载。
 void cleanupArtifacts().catch(() => {});
 
@@ -321,6 +356,7 @@ void cleanupArtifacts().catch(() => {});
 export const DEPTH_ENV = "PI_SUBAGENT_DEPTH";
 export const MAX_DEPTH_ENV = "PI_SUBAGENT_MAX_DEPTH";
 export const ALLOWED_AGENTS_ENV = "PI_SUBAGENT_ALLOWED_AGENTS";
+export const SKIP_ACCEPTANCE_ENV = "PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE";
 const DEFAULT_MAX_DEPTH = 2;
 
 function readNonNegativeInt(raw: string | undefined): number | undefined {
@@ -375,6 +411,8 @@ interface RunControls {
 	sessionId?: string;
 	/** 执行验收命令；由 execute 注入。 */
 	exec?: AcceptanceExec;
+	/** 是否跳过验收（仅宿主授权时由 execute 置位）。 */
+	skipAcceptance?: boolean;
 }
 
 /**
@@ -389,7 +427,8 @@ function isFailedResult(result: SingleResult): boolean {
 		result.stopReason === "timeout" ||
 		result.stopReason === "empty" ||
 		result.stopReason === "acceptance" ||
-		result.stopReason === "budget"
+		result.stopReason === "budget" ||
+		result.stopReason === "schema"
 	);
 }
 
@@ -414,25 +453,29 @@ async function runSingleAgent(
 	maxOutputChars = DEFAULT_MAX_OUTPUT_CHARS,
 	controls: RunControls = {},
 ): Promise<SingleResult> {
-	// 所有调用共享同一组名额；排队期间取消会立即退出。
-	return sharedLimiter.run(
-		() =>
-			runSingleAgentUnqueued(
-				defaultCwd,
-				agents,
-				agentName,
-				task,
-				cwd,
-				step,
-				signal,
-				onUpdate,
-				makeDetails,
-				modelConfig,
-				maxOutputChars,
-				controls,
-			),
-		signal,
-	);
+	// 先取 per-agent 名额，再取共享名额，避免占着共享池等待角色名额。
+	const run = () =>
+		sharedLimiter.run(
+			() =>
+				runSingleAgentUnqueued(
+					defaultCwd,
+					agents,
+					agentName,
+					task,
+					cwd,
+					step,
+					signal,
+					onUpdate,
+					makeDetails,
+					modelConfig,
+					maxOutputChars,
+					controls,
+				),
+			signal,
+		);
+	const limit = agents.find((item) => item.name === agentName)?.maxConcurrency;
+	if (!limit) return run();
+	return getAgentLimiter(agentName, limit).run(run, signal);
 }
 
 async function runSingleAgentUnqueued(
@@ -451,6 +494,7 @@ async function runSingleAgentUnqueued(
 	controls: RunControls = {},
 ): Promise<SingleResult> {
 	const { recordUsage, sessionId } = controls;
+	const startedAt = Date.now();
 	const depth = readSubagentDepth();
 	const agent = agents.find((a) => a.name === agentName);
 
@@ -504,6 +548,30 @@ async function runSingleAgentUnqueued(
 		thinkingLevel: modelConfig.thinkingLevel,
 		step,
 		maxOutputChars,
+	};
+
+	// 审计记录：每任务一行；失败不影响任务结果。
+	const recordAudit = async () => {
+		if (!sessionId) return;
+		try {
+			await appendAudit(sessionId, {
+				agent: agentName,
+				task: task.slice(0, 200),
+				exitCode: currentResult.exitCode,
+				failureKind: currentResult.failureKind,
+				stopReason: currentResult.stopReason,
+				tokens:
+					currentResult.usage.input +
+					currentResult.usage.output +
+					currentResult.usage.cacheRead +
+					currentResult.usage.cacheWrite,
+				costUsd: currentResult.usage.cost,
+				durationMs: Date.now() - startedAt,
+				artifactPath: currentResult.artifactPath,
+			});
+		} catch {
+			// 审计失败不影响任务。
+		}
 	};
 
 	// 由子进程事件流驱动；节流器在 Promise 内赋值，完成时由 flushUpdate 强制刷新。
@@ -755,11 +823,27 @@ async function runSingleAgentUnqueued(
 			currentResult.failureKind = "empty";
 			currentResult.errorMessage = currentResult.errorMessage || "子代理未返回任何文本输出";
 		}
+		// 输出格式契约：agent 声明 output: json 时由父进程解析校验。
+		if (
+			agent.output === "json" &&
+			currentResult.exitCode === 0 &&
+			currentResult.failureKind === undefined &&
+			hasTextOutput(currentResult.messages)
+		) {
+			try {
+				currentResult.structuredOutput = parseStructuredOutput(getFinalOutput(currentResult.messages));
+			} catch (error) {
+				currentResult.failureKind = "schema";
+				currentResult.stopReason = "schema";
+				currentResult.errorMessage = `输出不是合法 JSON：${(error as Error).message}`;
+			}
+		}
 		// 验收命令只来自 agent frontmatter；模型只能选择 agent，无法传入命令。
 		const verifyCommand = agent.verify?.trim();
 		if (
 			verifyCommand &&
 			controls.exec &&
+			!controls.skipAcceptance &&
 			currentResult.exitCode === 0 &&
 			currentResult.failureKind === undefined &&
 			hasTextOutput(currentResult.messages) &&
@@ -800,6 +884,7 @@ async function runSingleAgentUnqueued(
 				}
 			}
 		}
+		await recordAudit();
 		return currentResult;
 	} catch (error) {
 		currentResult.exitCode = 1;
@@ -814,6 +899,7 @@ async function runSingleAgentUnqueued(
 		} catch {
 			// 错误状态通知失败不能覆盖原始异常，包括 falsy 抛出值。
 		}
+		await recordAudit();
 		throw error;
 	} finally {
 		if (tmpPromptPath)
@@ -928,6 +1014,12 @@ const SubagentParams = Type.Object({
 			minimum: MIN_TIMEOUT_MS,
 			maximum: MAX_TIMEOUT_MS,
 			description: `单次子代理的超时毫秒数（所有模式共用），范围 ${MIN_TIMEOUT_MS}–${MAX_TIMEOUT_MS}；省略时 ${formatDuration(DEFAULT_TIMEOUT_MS)}。`,
+		}),
+	),
+	acceptance: Type.Optional(
+		Type.Boolean({
+			description:
+				"是否执行 agent 的 verify 验收。省略或 true 都执行；false 仅在宿主设置 PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE=true 时生效。",
 		}),
 	),
 	chainTimeoutMs: Type.Optional(
@@ -1048,6 +1140,9 @@ export default function (pi: ExtensionAPI) {
 			// 单次调用的累计用量预算；达到上限后拒绝启动新任务，不停止已运行任务。
 			const budget = resolveBudget();
 			const spent: BudgetUsage = { costUsd: 0, tokens: 0 };
+			// 验收关闭是模型可控参数，必须由宿主环境变量显式授权。
+			const skipAcceptance =
+				params.acceptance === false && process.env[SKIP_ACCEPTANCE_ENV] === "true";
 
 			// 嵌套深度：主会话为 0；达到上限时在启动任何子进程前拒绝。
 			const depth = readSubagentDepth();
@@ -1281,7 +1376,7 @@ export default function (pi: ExtensionAPI) {
 						makeDetails("chain"),
 						modelConfigs[i],
 						stepOutputLimit,
-						{ recordUsage, timeoutMs: Math.min(resolveTimeout(step.agent), remainingMs), sessionId, exec: execAcceptance },
+						{ recordUsage, timeoutMs: Math.min(resolveTimeout(step.agent), remainingMs), sessionId, exec: execAcceptance, skipAcceptance },
 					);
 					results.push(result);
 					addUsage(spent, result.usage);
@@ -1403,7 +1498,7 @@ export default function (pi: ExtensionAPI) {
 							makeDetails("parallel"),
 							modelConfigs[index],
 							getAgentOutputLimit(t.agent),
-							{ recordUsage, timeoutMs: resolveTimeout(t.agent), sessionId, exec: execAcceptance },
+							{ recordUsage, timeoutMs: resolveTimeout(t.agent), sessionId, exec: execAcceptance, skipAcceptance },
 						);
 						allResults[index] = result;
 						addUsage(spent, result.usage);
@@ -1469,7 +1564,7 @@ export default function (pi: ExtensionAPI) {
 					makeDetails("single"),
 					modelConfigs[0],
 					getAgentOutputLimit(params.agent),
-					{ recordUsage, timeoutMs: resolveTimeout(params.agent ?? ""), sessionId, exec: execAcceptance },
+					{ recordUsage, timeoutMs: resolveTimeout(params.agent ?? ""), sessionId, exec: execAcceptance, skipAcceptance },
 				);
 				addUsage(spent, result.usage);
 				const isError = isFailedResult(result);
@@ -1802,6 +1897,48 @@ export default function (pi: ExtensionAPI) {
 				artifacts: await collectArtifactStats(artifactRoot()),
 				issues,
 				conflicts: discovery.conflicts,
+				environment: [
+					{
+						key: MAX_CONCURRENCY_ENV,
+						raw: process.env[MAX_CONCURRENCY_ENV],
+						effective: String(resolveSharedConcurrency()),
+					},
+					{
+						key: MAX_COST_ENV,
+						raw: process.env[MAX_COST_ENV],
+						effective:
+							resolveBudget()?.maxCostUsd !== undefined
+								? `$${resolveBudget()!.maxCostUsd}`
+								: "未限制",
+					},
+					{
+						key: MAX_TOKENS_ENV,
+						raw: process.env[MAX_TOKENS_ENV],
+						effective:
+							resolveBudget()?.maxTokens !== undefined
+								? String(resolveBudget()!.maxTokens)
+								: "未限制",
+					},
+					{
+						key: MODEL_SCOPE_ENV,
+						raw: process.env[MODEL_SCOPE_ENV],
+						effective:
+							resolveModelScope(
+								process.env,
+								ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
+							)?.join(", ") ?? "未限制",
+					},
+					{
+						key: ARTIFACT_MAX_AGE_DAYS_ENV,
+						raw: process.env[ARTIFACT_MAX_AGE_DAYS_ENV],
+						effective: `${Math.round(artifactMaxAgeMs() / 86400000)} 天`,
+					},
+					{
+						key: SKIP_ACCEPTANCE_ENV,
+						raw: process.env[SKIP_ACCEPTANCE_ENV],
+						effective: process.env[SKIP_ACCEPTANCE_ENV] === "true" ? "允许跳过验收" : "不允许",
+					},
+				],
 			});
 			ctx.ui.notify(report, "info");
 		},

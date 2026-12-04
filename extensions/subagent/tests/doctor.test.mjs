@@ -82,3 +82,21 @@ test("collectArtifactStats 对不存在的目录返回零值", async () => {
 	const root = path.join(os.tmpdir(), `pi-subagent-doctor-missing-${Date.now()}`);
 	assert.deepEqual(await collectArtifactStats(root), { root, sessions: 0, files: 0, bytes: 0 });
 });
+
+test("环境诊断显示原始值与生效值", () => {
+	const report = formatDoctorReport({
+		cwd: "/repo",
+		agents: [],
+		projectAgentsDir: null,
+		maxConcurrency: { raw: "abc", effective: 4, active: 0, queued: 0 },
+		depth: { current: 0, max: 2 },
+		artifacts: { root: "/tmp/x", sessions: 0, files: 0, bytes: 0 },
+		environment: [
+			{ key: "PI_SUBAGENT_MAX_CONCURRENCY", raw: "abc", effective: "4" },
+			{ key: "PI_SUBAGENT_MAX_COST_USD", effective: "未限制" },
+		],
+	});
+	assert.match(report, /环境:/);
+	assert.match(report, /PI_SUBAGENT_MAX_CONCURRENCY=abc → 4/);
+	assert.match(report, /PI_SUBAGENT_MAX_COST_USD=\(未设置\) → 未限制/);
+});
