@@ -31,6 +31,8 @@ export interface AgentConfig {
 	maxConcurrency?: number;
 	/** 是否视为写任务；未声明时根据 tools 推断。 */
 	writes?: boolean;
+	/** 是否在临时 git worktree 中运行。 */
+	worktree?: boolean;
 	/** 是否继承项目/全局 AGENTS.md；false 时传 --no-context-files。 */
 	inheritContextFiles?: boolean;
 	/** 技能继承：inherit 时不传 --no-skills；未设置表示不加载。 */
@@ -145,6 +147,9 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 		const writesRaw = frontmatter.writes;
 		const writesValue = writesRaw === undefined ? undefined : String(writesRaw).trim().toLowerCase();
 		const writes = writesValue === "true" ? true : writesValue === "false" ? false : undefined;
+		const worktreeRaw = frontmatter.worktree;
+		const worktreeValue = worktreeRaw === undefined ? undefined : String(worktreeRaw).trim().toLowerCase();
+		const worktree = worktreeValue === "true" ? true : worktreeValue === "false" ? false : undefined;
 
 		agents.push({
 			name: frontmatter.name,
@@ -164,6 +169,7 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			output,
 			maxConcurrency,
 			writes,
+			worktree,
 			inheritContextFiles,
 			skills,
 			extensions,

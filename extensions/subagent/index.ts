@@ -37,6 +37,7 @@ import {
 } from "./acceptance.js";
 import { renderChainTask, validateChainSteps } from "./chain.js";
 import { getWriteLock, inferWrites } from "./write-lock.js";
+import { createWorktree, finalizeWorktree, type WorktreeInfo } from "./worktree.js";
 import { findDeniedModel, MODEL_SCOPE_ENV, resolveModelScope } from "./model-scope.js";
 import { checkModel } from "./model-check.js";
 import { addUsage, budgetExceeded, MAX_COST_ENV, MAX_TOKENS_ENV, resolveBudget, type BudgetUsage } from "./budget.js";
@@ -220,6 +221,8 @@ interface SingleResult {
 	structuredOutput?: unknown;
 	/** agent 声明的验收命令结果；未声明时为空。 */
 	acceptance?: AcceptanceResult;
+	/** worktree 模式的分支与合并信息。 */
+	worktree?: WorktreeInfo;
 	step?: number;
 	maxOutputChars?: number;
 }
@@ -256,6 +259,12 @@ function withArtifactNote(text: string, result: SingleResult): string {
 	if (!result.artifactPath) return text;
 	const label = result.artifactTruncated ? "完整输出已截断保存" : "完整输出已保存";
 	return `${text}\n\n[${label}: ${result.artifactPath}]`;
+}
+
+/** 给模型面向的文本追加 worktree 分支信息。 */
+function withWorktreeNote(text: string, result: SingleResult): string {
+	if (!result.worktree?.branch) return text;
+	return `${text}\n\n[改动已提交到分支 ${result.worktree.branch}；合并: ${result.worktree.mergeCommand}]`;
 }
 
 type DisplayItem = { type: "text"; text: string } | { type: "toolCall"; name: string; args: Record<string, any> };
@@ -421,6 +430,8 @@ interface RunControls {
 	exec?: AcceptanceExec;
 	/** 是否跳过验收（仅宿主授权时由 execute 置位）。 */
 	skipAcceptance?: boolean;
+	/** 是否在临时 worktree 中运行。 */
+	worktree?: boolean;
 }
 
 /**
@@ -484,8 +495,9 @@ async function runSingleAgent(
 	const limit = agents.find((item) => item.name === agentName)?.maxConcurrency;
 	const withAgent = () => (limit ? getAgentLimiter(agentName, limit).run(run, signal) : run());
 	const agent = agents.find((item) => item.name === agentName);
-	if (!agent || !inferWrites(agent)) return withAgent();
-	// 写任务在同一仓库内串行；只读任务不取写锁。
+	const useWorktree = controls.worktree ?? agent?.worktree ?? false;
+	// worktree 是独立工作树，不需要仓库写锁；只读任务同样不取锁。
+	if (!agent || !inferWrites(agent) || useWorktree) return withAgent();
 	return getWriteLock(cwd ?? defaultCwd).run(withAgent, signal);
 }
 
@@ -588,8 +600,23 @@ async function runSingleAgentUnqueued(
 	// 由子进程事件流驱动；节流器在 Promise 内赋值，完成时由 flushUpdate 强制刷新。
 	let emitUpdate = () => {};
 	let flushUpdate = () => {};
+	let effectiveCwd = cwd ?? defaultCwd;
+	let worktreeInfo: WorktreeInfo | undefined;
 
 	try {
+		if (controls.worktree ?? agent.worktree) {
+			try {
+				worktreeInfo = await createWorktree(effectiveCwd, `${agentName}${step ? `-step-${step}` : ""}`);
+				effectiveCwd = worktreeInfo.path;
+			} catch (error) {
+				currentResult.exitCode = 1;
+				currentResult.stopReason = "error";
+				currentResult.failureKind = "runtime";
+				currentResult.errorMessage = (error as Error).message;
+				await recordAudit();
+				return currentResult;
+			}
+		}
 		if (signal?.aborted) throw new Error("Subagent was aborted");
 		const boundedSystemPrompt = `${agent.systemPrompt.trim()}${buildSubagentOutputPolicy(maxOutputChars)}`;
 		if (boundedSystemPrompt.trim()) {
@@ -604,7 +631,7 @@ async function runSingleAgentUnqueued(
 		const exitCode = await new Promise<number>((resolve, reject) => {
 			const invocation = getPiInvocation(args);
 			const proc = spawn(invocation.command, invocation.args, {
-				cwd: cwd ?? defaultCwd,
+				cwd: effectiveCwd,
 				shell: false,
 				stdio: ["pipe", "pipe", "pipe"],
 				// 每层深度 +1；本 agent 的白名单随环境传给下一层。
@@ -862,7 +889,7 @@ async function runSingleAgentUnqueued(
 		) {
 			const acceptance = await runAcceptance({
 				command: verifyCommand,
-				cwd: cwd ?? defaultCwd,
+				cwd: effectiveCwd,
 				timeoutMs: resolveAcceptanceTimeout(agent, DEFAULT_ACCEPTANCE_TIMEOUT_MS),
 				signal,
 				exec: controls.exec,
@@ -901,7 +928,12 @@ async function runSingleAgentUnqueued(
 		currentResult.exitCode = 1;
 		if (currentResult.stopReason !== "timeout") {
 			currentResult.stopReason = signal?.aborted ? "aborted" : "error";
-			currentResult.errorMessage = signal?.aborted ? "子任务已取消" : "子任务执行异常，请检查启动配置与工作目录";
+			const detail = error instanceof Error ? error.message : "";
+			currentResult.errorMessage = signal?.aborted
+				? "子任务已取消"
+				: detail.startsWith("worktree")
+					? detail
+					: "子任务执行异常，请检查启动配置与工作目录";
 		}
 		currentResult.failureKind ??= signal?.aborted ? "aborted" : "runtime";
 		currentResult.spawnError = undefined;
@@ -913,6 +945,19 @@ async function runSingleAgentUnqueued(
 		await recordAudit();
 		throw error;
 	} finally {
+		if (worktreeInfo) {
+			try {
+				currentResult.worktree = await finalizeWorktree(
+					worktreeInfo,
+					`${agentName}${step ? ` step ${step}` : ""}`,
+				);
+			} catch (error) {
+				const message = `worktree 收尾失败：${(error as Error).message}`;
+				currentResult.errorMessage = currentResult.errorMessage
+					? `${currentResult.errorMessage}\n${message}`
+					: message;
+			}
+		}
 		if (tmpPromptPath)
 			try {
 				fs.unlinkSync(tmpPromptPath);
@@ -1025,6 +1070,12 @@ const SubagentParams = Type.Object({
 			minimum: MIN_TIMEOUT_MS,
 			maximum: MAX_TIMEOUT_MS,
 			description: `单次子代理的超时毫秒数（所有模式共用），范围 ${MIN_TIMEOUT_MS}–${MAX_TIMEOUT_MS}；省略时 ${formatDuration(DEFAULT_TIMEOUT_MS)}。`,
+		}),
+	),
+	worktree: Type.Optional(
+		Type.Boolean({
+			description:
+				"是否在临时 git worktree 中运行。改动会提交到新分支并在结果中返回分支名与合并命令；仅对 git 仓库有效。",
 		}),
 	),
 	acceptance: Type.Optional(
@@ -1387,7 +1438,7 @@ export default function (pi: ExtensionAPI) {
 						makeDetails("chain"),
 						modelConfigs[i],
 						stepOutputLimit,
-						{ recordUsage, timeoutMs: Math.min(resolveTimeout(step.agent), remainingMs), sessionId, exec: execAcceptance, skipAcceptance },
+						{ recordUsage, timeoutMs: Math.min(resolveTimeout(step.agent), remainingMs), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree },
 					);
 					results.push(result);
 					addUsage(spent, result.usage);
@@ -1402,8 +1453,11 @@ export default function (pi: ExtensionAPI) {
 							content: [
 								{
 									type: "text",
-									text: withArtifactNote(
-										`Chain stopped at step ${i + 1} (${step.agent}, ${kind}): ${compactErrorMsg}`,
+									text: withWorktreeNote(
+										withArtifactNote(
+											`Chain stopped at step ${i + 1} (${step.agent}, ${kind}): ${compactErrorMsg}`,
+											result,
+										),
 										result,
 									),
 								},
@@ -1423,7 +1477,7 @@ export default function (pi: ExtensionAPI) {
 				const lastResult = results[results.length - 1];
 				const finalOutput = compactText(getFinalOutput(lastResult.messages), getResultOutputLimit(lastResult), "subagent output");
 				return {
-					content: [{ type: "text", text: withArtifactNote(finalOutput || "(无输出)", lastResult) }],
+					content: [{ type: "text", text: withWorktreeNote(withArtifactNote(finalOutput || "(无输出)", lastResult), lastResult) }],
 					details: makeDetails("chain")(results),
 				};
 			}
@@ -1509,7 +1563,7 @@ export default function (pi: ExtensionAPI) {
 							makeDetails("parallel"),
 							modelConfigs[index],
 							getAgentOutputLimit(t.agent),
-							{ recordUsage, timeoutMs: resolveTimeout(t.agent), sessionId, exec: execAcceptance, skipAcceptance },
+							{ recordUsage, timeoutMs: resolveTimeout(t.agent), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree },
 						);
 						allResults[index] = result;
 						addUsage(spent, result.usage);
@@ -1575,7 +1629,7 @@ export default function (pi: ExtensionAPI) {
 					makeDetails("single"),
 					modelConfigs[0],
 					getAgentOutputLimit(params.agent),
-					{ recordUsage, timeoutMs: resolveTimeout(params.agent ?? ""), sessionId, exec: execAcceptance, skipAcceptance },
+					{ recordUsage, timeoutMs: resolveTimeout(params.agent ?? ""), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree },
 				);
 				addUsage(spent, result.usage);
 				const isError = isFailedResult(result);
@@ -1585,14 +1639,14 @@ export default function (pi: ExtensionAPI) {
 					const compactErrorMsg = compactText(errorMsg, getResultOutputLimit(result), "error output");
 					const kind = result.failureKind || result.stopReason || "failed";
 					return {
-						content: [{ type: "text", text: withArtifactNote(`Agent ${kind}: ${compactErrorMsg}`, result) }],
+						content: [{ type: "text", text: withWorktreeNote(withArtifactNote(`Agent ${kind}: ${compactErrorMsg}`, result), result) }],
 						details: makeDetails("single")([result]),
 						isError: true,
 					};
 				}
 				const finalOutput = compactText(getFinalOutput(result.messages), getResultOutputLimit(result), "subagent output");
 				return {
-					content: [{ type: "text", text: withArtifactNote(finalOutput || "(no output)", result) }],
+					content: [{ type: "text", text: withWorktreeNote(withArtifactNote(finalOutput || "(no output)", result), result) }],
 					details: makeDetails("single")([result]),
 				};
 			}
