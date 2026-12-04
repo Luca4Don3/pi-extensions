@@ -200,6 +200,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 - **主版本**（MAJOR）只在存在不兼容变更时递增；`0.x` 阶段仍可能调整内部接口，但对外工具参数保持稳定。
 - 发布候选版使用 `-rc.N`（如 `0.9.0-rc.1`），不再使用 `-beta.N`。
 - 根 `package.json` 的版本是集合版本，与各子包版本相互独立：根版本表示仓库整体发布，子包版本记录各插件自身的变更。具体版本号以各目录的 `package.json` 为准。
+- `subagent` 自 `1.0.0` 起视为稳定基线：工具参数、agent frontmatter 字段与环境变量保持向后兼容；破坏性变更需要 `2.0.0`。根包仍按集合版本以 `0.x` 演进。
 
 最低支持 Pi 1.1.0，CI 使用最新稳定版（`@latest`）。Node 侧要求 `>=22.19.0`（pi 1.4.0 的 engines 下限），因此 Node 20 / 21 不在支持范围，Node 22 / 24 为 LTS，Node 23 仅作非 LTS 回归。
 
