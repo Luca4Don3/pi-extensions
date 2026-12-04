@@ -23,6 +23,8 @@ export interface ArtifactInput {
 	output: string;
 	model?: string;
 	usage?: UsageStats;
+	/** ok 或 failed(kind)；写入头部，便于区分成功与失败结果。 */
+	status?: string;
 }
 
 export interface ArtifactResult {
@@ -58,6 +60,7 @@ export function formatArtifact(
 		"",
 		`- agent: ${input.agent}`,
 		`- model: ${input.model ?? "(inherited)"}`,
+		`- status: ${input.status ?? "ok"}`,
 		input.usage ? `- usage: ${formatUsageStats(input.usage)}` : undefined,
 		`- task: ${input.task.replace(/\s+/g, " ").trim()}`,
 		`- generated: ${(input.createdAt ?? new Date()).toISOString()}`,

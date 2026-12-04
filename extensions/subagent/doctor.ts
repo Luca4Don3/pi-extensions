@@ -1,0 +1,100 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { AgentConfig } from "./agents.js";
+
+export interface DoctorArtifactStats {
+	root: string;
+	sessions: number;
+	files: number;
+	bytes: number;
+}
+
+export interface DoctorInput {
+	cwd: string;
+	agents: AgentConfig[];
+	projectAgentsDir: string | null;
+	maxConcurrency: { raw: string | undefined; effective: number; active: number; queued: number };
+	depth: { current: number; max: number };
+	artifacts: DoctorArtifactStats;
+}
+
+function formatBytes(bytes: number): string {
+	if (bytes < 1024) return `${bytes} B`;
+	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+	return `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
+}
+
+/** 统计落盘目录：会话子目录数、文件数与总字节。 */
+export async function collectArtifactStats(root: string): Promise<DoctorArtifactStats> {
+	const stats: DoctorArtifactStats = { root, sessions: 0, files: 0, bytes: 0 };
+	let entries: fs.Dirent[];
+	try {
+		entries = await fs.promises.readdir(root, { withFileTypes: true });
+	} catch {
+		return stats;
+	}
+	for (const entry of entries) {
+		if (!entry.isDirectory()) continue;
+		stats.sessions++;
+		let files: string[];
+		try {
+			files = await fs.promises.readdir(path.join(root, entry.name));
+		} catch {
+			continue;
+		}
+		for (const file of files) {
+			try {
+				const stat = await fs.promises.stat(path.join(root, entry.name, file));
+				if (!stat.isFile()) continue;
+				stats.files++;
+				stats.bytes += stat.size;
+			} catch {
+				// 并发清理时忽略。
+			}
+		}
+	}
+	return stats;
+}
+
+function formatAgent(agent: AgentConfig): string {
+	const parts = [`- ${agent.name} (${agent.source})`];
+	if (agent.model) parts.push(`model=${agent.model}`);
+	if (agent.tools?.length) parts.push(`tools=${agent.tools.join(",")}`);
+	if (agent.allowedSubagents?.length) parts.push(`allowed=${agent.allowedSubagents.join(",")}`);
+	if (agent.verify) parts.push(`verify="${agent.verify}"`);
+	if (agent.verifyTimeoutMs) parts.push(`verifyTimeoutMs=${agent.verifyTimeoutMs}`);
+	return parts.join(" · ");
+}
+
+/** 生成面向用户的诊断文本；纯函数，便于离线测试。 */
+export function formatDoctorReport(input: DoctorInput): string {
+	const lines: string[] = ["Subagent 诊断", ""];
+	lines.push(`- 工作目录: ${input.cwd}`);
+	lines.push(
+		`- 项目 agent 目录: ${input.projectAgentsDir ?? "未找到（.pi/agents）"}`,
+	);
+	lines.push(`- agent 数量: ${input.agents.length}`);
+	const raw = input.maxConcurrency.raw?.trim();
+	lines.push(
+		`- 并发: ${input.maxConcurrency.effective}（${
+			raw ? `env=${raw}` : "env 未设置"
+		}），运行 ${input.maxConcurrency.active}，排队 ${input.maxConcurrency.queued}`,
+	);
+	lines.push(
+		`- 嵌套: 当前 ${input.depth.current}，最大 ${
+			input.depth.max === 0 ? "不限（0）" : input.depth.max
+		}`,
+	);
+	lines.push(
+		`- 结果落盘: ${input.artifacts.root}（${input.artifacts.sessions} 个会话，${input.artifacts.files} 个文件，${formatBytes(
+			input.artifacts.bytes,
+		)}）`,
+	);
+	if (input.agents.length === 0) {
+		lines.push("", "没有发现 agent 定义。检查 ~/.pi/agent/agents/*.md 或 .pi/agents/*.md。");
+		return lines.join("\n");
+	}
+	lines.push("", "Agents:");
+	for (const agent of input.agents) lines.push(formatAgent(agent));
+	return lines.join("\n");
+}

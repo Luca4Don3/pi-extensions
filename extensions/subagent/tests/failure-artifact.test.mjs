@@ -16,6 +16,7 @@ const tools = [];
 (await jiti.import(new URL("../index.ts", import.meta.url).pathname)).default({
 	registerTool: (tool) => tools.push(tool),
 	getThinkingLevel: () => "medium",
+	registerCommand: () => {},
 });
 const tool = tools[0];
 
@@ -130,6 +131,24 @@ test("大输出落盘并返回路径与摘要", async () => {
 		assert.ok(result.artifactPath, "应记录 artifactPath");
 		assert.equal(result.artifactTruncated, false);
 		assert.ok(fs.readFileSync(result.artifactPath, "utf8").includes("x".repeat(25000)));
+		assert.match(r.content[0].text, /完整输出已保存/);
+	} finally {
+		restore();
+	}
+});
+
+test("失败但有大输出时也落盘，并标记 failed 状态", async () => {
+	const restore = withScript(
+		'const text = "y".repeat(25000); console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text}],usage:{input:1},stopReason:"error",errorMessage:"boom"}}));',
+	);
+	try {
+		const r = await invoke({ agent: "big", task: "big failure" });
+		assert.equal(r.isError, true);
+		const result = r.details.results[0];
+		assert.equal(result.failureKind, "model");
+		assert.ok(result.artifactPath, "失败结果也应记录 artifactPath");
+		const content = fs.readFileSync(result.artifactPath, "utf8");
+		assert.match(content, /- status: failed \(model\)/);
 		assert.match(r.content[0].text, /完整输出已保存/);
 	} finally {
 		restore();

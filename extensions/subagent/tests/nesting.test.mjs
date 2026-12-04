@@ -25,7 +25,7 @@ const {
 } = indexModule;
 
 const tools = [];
-indexModule.default({ registerTool: (tool) => tools.push(tool), getThinkingLevel: () => "medium" });
+indexModule.default({ registerTool: (tool) => tools.push(tool), getThinkingLevel: () => "medium", registerCommand: () => {} });
 const tool = tools[0];
 
 fs.mkdirSync(resolve(".temp"), { recursive: true });
