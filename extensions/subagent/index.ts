@@ -36,6 +36,7 @@ import {
 	type AcceptanceResult,
 } from "./acceptance.js";
 import { renderChainTask, validateChainSteps } from "./chain.js";
+import { findDeniedModel, resolveModelScope } from "./model-scope.js";
 import { collectArtifactStats, formatDoctorReport } from "./doctor.js";
 import { LineBuffer, TailBuffer, MessageBuffer, ToolIdBuffer } from "./output-buffer.js";
 import { describeSpawnFailure } from "./spawn-failure.js";
@@ -346,16 +347,17 @@ export function readAllowedAgents(env: NodeJS.ProcessEnv = process.env): string[
 
 /** 构造子进程环境：深度 +1，并把本 agent 的白名单传给下一层。 */
 export function buildChildEnvironment(
-	agent: { allowedSubagents?: string[] },
+	agent: { allowedSubagents?: string[]; unsetEnv?: string[] },
 	depth: number,
 	base: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
-	return {
-		...base,
-		[DEPTH_ENV]: String(depth + 1),
-		// 空字符串表示下一层不受白名单限制，避免继承上一层无关的名单。
-		[ALLOWED_AGENTS_ENV]: agent.allowedSubagents?.join(",") ?? "",
-	};
+	const env: NodeJS.ProcessEnv = { ...base };
+	// 先按 agent 声明移除变量，再写入代码控制的嵌套变量，后者不可被 unsetEnv 覆盖。
+	for (const key of agent.unsetEnv ?? []) delete env[key];
+	env[DEPTH_ENV] = String(depth + 1);
+	// 空字符串表示下一层不受白名单限制，避免继承上一层无关的名单。
+	env[ALLOWED_AGENTS_ENV] = agent.allowedSubagents?.join(",") ?? "";
+	return env;
 }
 
 /** 一次子代理运行的运行时控制项。 */
@@ -1042,6 +1044,18 @@ export default function (pi: ExtensionAPI) {
 					: hasTasks
 						? params.tasks!.map((task) => resolveTaskConfig(task.agent, task.thinking))
 						: [resolveTaskConfig(params.agent ?? "")];
+				// 模型作用域：在启动任何子进程前拒绝越界模型，模型参数无法绕过。
+				const parentModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+				const modelScope = resolveModelScope(process.env, parentModel);
+				const deniedModel = findDeniedModel(
+					modelConfigs.map((config) => config.model),
+					modelScope,
+				);
+				if (deniedModel) {
+					throw new Error(
+						`模型 ${deniedModel} 不在允许范围（${modelScope!.join(", ")}）。可用 PI_SUBAGENT_ALLOWED_MODELS 调整。`,
+					);
+				}
 			} catch (error) {
 				return {
 					content: [{ type: "text", text: (error as Error).message }],

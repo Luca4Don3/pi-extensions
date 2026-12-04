@@ -21,6 +21,8 @@ export interface AgentConfig {
 	verify?: string;
 	/** 验收命令超时；未设置时使用默认值。 */
 	verifyTimeoutMs?: number;
+	/** 启动子进程前从环境中移除的变量名。 */
+	unsetEnv?: string[];
 	systemPrompt: string;
 	source: "user" | "project";
 	filePath: string;
@@ -79,6 +81,14 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 		const verifyRaw = frontmatter.verify;
 		const verify = typeof verifyRaw === "string" && verifyRaw.trim() ? verifyRaw.trim() : undefined;
 		const verifyTimeoutMs = Number(frontmatter.verifyTimeoutMs);
+		const unsetEnvRaw = frontmatter.unsetEnv;
+		const unsetEnv =
+			typeof unsetEnvRaw === "string"
+				? unsetEnvRaw
+						.split(",")
+						.map((key: string) => key.trim())
+						.filter(Boolean)
+				: [];
 
 		agents.push({
 			name: frontmatter.name,
@@ -92,6 +102,7 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			verify,
 			verifyTimeoutMs:
 				Number.isFinite(verifyTimeoutMs) && verifyTimeoutMs >= 1000 ? verifyTimeoutMs : undefined,
+			unsetEnv: unsetEnv.length > 0 ? unsetEnv : undefined,
 			systemPrompt: body,
 			source,
 			filePath,

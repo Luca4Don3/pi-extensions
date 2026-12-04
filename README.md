@@ -236,6 +236,10 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 嵌套限制：子代理进程通过 `PI_SUBAGENT_DEPTH` 记录层级，主会话为 0；默认最多 2 层，可用 `PI_SUBAGENT_MAX_DEPTH` 调整（0 表示不限制）。达到上限时会在启动任何子进程前拒绝。agent frontmatter 可用 `allowed_subagents`（或 `subagent_agents`）限定它能继续派发哪些角色，未设置表示不限制；白名单只对直接子代生效，不会沿链继承。
 
+模型作用域：宿主可用 `PI_SUBAGENT_ALLOWED_MODELS` 限制子代理可用的模型，格式为逗号分隔的 `provider/id` glob（只 `*` 是通配符，大小写不敏感）；字面量 `inherit` 展开为父会话当前模型。未设置表示不限制。越界模型（包括 `model` 参数覆盖）会在启动子进程前拒绝，模型无法绕过。
+
+环境隔离：子进程默认继承父进程环境。agent frontmatter 可用 `unsetEnv`（逗号分隔）在启动前移除指定变量；代码控制的 `PI_SUBAGENT_DEPTH` / `PI_SUBAGENT_ALLOWED_AGENTS` 不会被覆盖。不要移除模型调用所需的凭据变量，否则子代理无法运行。
+
 失败分类：结果详情的 `failureKind` 区分 `spawn`（无法启动）、`timeout`、`aborted`、`empty`（无文本输出）、`model`（模型返回 error）、`output`（输出超限）、`runtime`（其他异常）、`acceptance`（验收命令未通过）。错误文本与并行摘要也会带上分类，便于决定重试、缩小任务还是放弃。
 
 验收命令：agent frontmatter 可声明 `verify`，子代理正常完成后在相同工作目录执行该命令（默认 5 分钟超时，可用 `verifyTimeoutMs` 调整，最大 15 分钟）。命令只来自 agent 定义，模型无法传入；项目级 agent 的 `verify` 受项目信任确认保护。非 0 退出或超时会把任务判为失败（`failureKind: "acceptance"`），错误文本附带退出码与输出尾部。
@@ -259,6 +263,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | `allowed_subagents` | 可选，逗号分隔；限定该 agent 能派发的子代理角色 |
 | `verify` | 可选；子代理成功后执行的验收命令，失败判任务失败 |
 | `verifyTimeoutMs` | 可选；验收命令超时毫秒数，默认 5 分钟，最大 15 分钟 |
+| `unsetEnv` | 可选，逗号分隔；启动子进程前从环境中移除的变量名 |
 | `model` | 省略则使用宿主默认模型 |
 | `maxOutputChars` / `maxPreviousChars` | 回传主上下文的压缩上限 |
 
