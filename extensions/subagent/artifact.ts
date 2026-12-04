@@ -112,12 +112,39 @@ export interface AuditRecord {
 	artifactPath?: string;
 }
 
-/** 追加一行审计记录；调用方负责吞掉失败。 */
-export async function appendAudit(sessionId: string, record: AuditRecord): Promise<void> {
-	const dir = artifactDirectory(sessionId);
-	await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
-	const line = `${JSON.stringify({ ts: new Date().toISOString(), ...record })}\n`;
-	await fs.promises.appendFile(path.join(dir, "runs.jsonl"), line, { encoding: "utf8", mode: 0o600 });
+/** 审计文件阈值：超过后轮转为 runs.1.jsonl。 */
+export const AUDIT_MAX_BYTES = 1024 * 1024;
+
+let auditQueue: Promise<void> = Promise.resolve();
+
+/**
+ * 追加一行审计记录；调用方负责吞掉失败。
+ * 同进程内串行化，避免并发 append 与轮转竞争。
+ */
+export async function appendAudit(
+	sessionId: string,
+	record: AuditRecord,
+	options: { maxBytes?: number } = {},
+): Promise<void> {
+	const write = async () => {
+		const dir = artifactDirectory(sessionId);
+		await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+		const file = path.join(dir, "runs.jsonl");
+		const maxBytes = options.maxBytes ?? AUDIT_MAX_BYTES;
+		try {
+			const stat = await fs.promises.stat(file);
+			if (stat.size >= maxBytes) {
+				await fs.promises.rename(file, path.join(dir, "runs.1.jsonl"));
+			}
+		} catch {
+			// 文件不存在时直接追加。
+		}
+		const line = `${JSON.stringify({ ts: new Date().toISOString(), ...record })}\n`;
+		await fs.promises.appendFile(file, line, { encoding: "utf8", mode: 0o600 });
+	};
+	const next = auditQueue.then(write, write);
+	auditQueue = next.catch(() => {});
+	return next;
 }
 
 /**

@@ -1884,6 +1884,12 @@ export default function (pi: ExtensionAPI) {
 			const discovery = discoverAgents(ctx.cwd, "both");
 			const toolNames = new Set((pi.getAllTools?.() ?? []).map((tool) => tool.name));
 			const issues = lintAgents(discovery.agents, toolNames);
+			const budget = resolveBudget();
+			const modelScope = resolveModelScope(
+				process.env,
+				ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
+			);
+			const auditMaxAgeDays = Math.round(artifactMaxAgeMs() / 86400000);
 			const registryModels = ctx.modelRegistry?.getAll?.() ?? [];
 			const candidates = registryModels.map((model) => ({ provider: model.provider, id: model.id }));
 			if (candidates.length > 0) {
@@ -1917,32 +1923,22 @@ export default function (pi: ExtensionAPI) {
 					{
 						key: MAX_COST_ENV,
 						raw: process.env[MAX_COST_ENV],
-						effective:
-							resolveBudget()?.maxCostUsd !== undefined
-								? `$${resolveBudget()!.maxCostUsd}`
-								: "未限制",
+						effective: budget?.maxCostUsd !== undefined ? `$${budget.maxCostUsd}` : "未限制",
 					},
 					{
 						key: MAX_TOKENS_ENV,
 						raw: process.env[MAX_TOKENS_ENV],
-						effective:
-							resolveBudget()?.maxTokens !== undefined
-								? String(resolveBudget()!.maxTokens)
-								: "未限制",
+						effective: budget?.maxTokens !== undefined ? String(budget.maxTokens) : "未限制",
 					},
 					{
 						key: MODEL_SCOPE_ENV,
 						raw: process.env[MODEL_SCOPE_ENV],
-						effective:
-							resolveModelScope(
-								process.env,
-								ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
-							)?.join(", ") ?? "未限制",
+						effective: modelScope?.join(", ") ?? "未限制",
 					},
 					{
 						key: ARTIFACT_MAX_AGE_DAYS_ENV,
 						raw: process.env[ARTIFACT_MAX_AGE_DAYS_ENV],
-						effective: `${Math.round(artifactMaxAgeMs() / 86400000)} 天`,
+						effective: `${auditMaxAgeDays} 天`,
 					},
 					{
 						key: SKIP_ACCEPTANCE_ENV,

@@ -17,6 +17,7 @@ const {
 	ARTIFACT_THRESHOLD_BYTES,
 	DEFAULT_ARTIFACT_MAX_AGE_DAYS,
 	MAX_ARTIFACT_BYTES,
+	appendAudit,
 	artifactDirectory,
 	artifactMaxAgeMs,
 	cleanupArtifacts,
@@ -139,4 +140,21 @@ test("保留天数可由环境变量覆盖，非法值回退默认", () => {
 	assert.equal(artifactMaxAgeMs({ [ARTIFACT_MAX_AGE_DAYS_ENV]: "1" }), day);
 	assert.equal(artifactMaxAgeMs({ [ARTIFACT_MAX_AGE_DAYS_ENV]: "0" }), DEFAULT_ARTIFACT_MAX_AGE_DAYS * day);
 	assert.equal(artifactMaxAgeMs({ [ARTIFACT_MAX_AGE_DAYS_ENV]: "abc" }), DEFAULT_ARTIFACT_MAX_AGE_DAYS * day);
+});
+
+test("审计文件超过阈值时轮转", async () => {
+	const sessionId = "test-session-audit-rotate";
+	const dir = artifactDirectory(sessionId);
+	const record = { agent: "a", task: "t", exitCode: 0, tokens: 1, costUsd: 0, durationMs: 1 };
+	try {
+		await appendAudit(sessionId, record, { maxBytes: 10 });
+		assert.ok(fs.existsSync(path.join(dir, "runs.jsonl")));
+		assert.equal(fs.existsSync(path.join(dir, "runs.1.jsonl")), false);
+		await appendAudit(sessionId, record, { maxBytes: 10 });
+		assert.ok(fs.existsSync(path.join(dir, "runs.1.jsonl")));
+		assert.equal(fs.readFileSync(path.join(dir, "runs.jsonl"), "utf8").trim().split("\n").length, 1);
+		assert.equal(fs.readFileSync(path.join(dir, "runs.1.jsonl"), "utf8").trim().split("\n").length, 1);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
 });

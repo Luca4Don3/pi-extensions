@@ -234,7 +234,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 超时与空回答：每次调用默认 30 分钟超时，可用 `timeoutMs` 覆盖（范围 1 秒到 60 分钟，所有模式共用）；chain 另有一条整链总时限，默认 60 分钟，可用 `chainTimeoutMs` 覆盖（范围 1 秒到 4 小时），每步实际超时取两者较小值。超时会依次发送 SIGTERM/SIGKILL，并以退出码 124、`stopReason: "timeout"` 判为失败。子进程正常退出但没有任何文本输出时同样判为失败（`stopReason: "empty"`），避免空回答被当成完成；只有思考块或工具调用的回答不算输出。
 
-并发与结果落盘：所有 subagent 调用共享一个进程级 FIFO 并发池，默认 4 个名额，可用 `PI_SUBAGENT_MAX_CONCURRENCY` 调整（1–16，未设置或非法值回退默认）。多个 parallel 批次同时发起时，超出名额的任务排队，不会无限拉起子进程。单条结果超过 20 KiB 时，完整输出会写入系统临时目录下的 `pi-subagent-outputs/<session-id>/`，模型只接收截断摘要与文件路径；成功与失败结果都会落盘，文件头部记录 `status`。文件上限 1 MiB，超出部分截断并标记。落盘失败不影响任务结果。扩展启动时会清理超过 `PI_SUBAGENT_ARTIFACT_MAX_AGE_DAYS`（默认 7）天的旧文件并删除变空的会话目录；落盘根目录可用 `PI_SUBAGENT_ARTIFACT_DIR` 覆盖。每次任务结束还会向同一会话目录的 `runs.jsonl` 追加一行审计记录（agent、task、exitCode、failureKind、tokens、cost、duration、artifactPath），审计失败不影响任务。
+并发与结果落盘：所有 subagent 调用共享一个进程级 FIFO 并发池，默认 4 个名额，可用 `PI_SUBAGENT_MAX_CONCURRENCY` 调整（1–16，未设置或非法值回退默认）。多个 parallel 批次同时发起时，超出名额的任务排队，不会无限拉起子进程。单条结果超过 20 KiB 时，完整输出会写入系统临时目录下的 `pi-subagent-outputs/<session-id>/`，模型只接收截断摘要与文件路径；成功与失败结果都会落盘，文件头部记录 `status`。文件上限 1 MiB，超出部分截断并标记。落盘失败不影响任务结果。扩展启动时会清理超过 `PI_SUBAGENT_ARTIFACT_MAX_AGE_DAYS`（默认 7）天的旧文件并删除变空的会话目录；落盘根目录可用 `PI_SUBAGENT_ARTIFACT_DIR` 覆盖。每次任务结束还会向同一会话目录的 `runs.jsonl` 追加一行审计记录（agent、task、exitCode、failureKind、tokens、cost、duration、artifactPath）；文件超过 1 MiB 时轮转为 `runs.1.jsonl`。task 只保留前 200 字符，可能包含敏感信息；文件权限为 0600，但不要依赖它隔离秘密。
 
 进度更新：每个子代理的流式进度最多 10 次/秒；首次立即发送，中间更新合并，完成、失败或取消时强制刷新最终状态，避免快速事件流放大 TUI 重渲染。
 
