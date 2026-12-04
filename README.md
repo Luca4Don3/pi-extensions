@@ -211,6 +211,8 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 ## 工作方式
 
+模块职责与调用链见 [docs/architecture.md](docs/architecture.md)。
+
 每次调用会 **spawn 一个独立的 `pi` 进程**（`--mode json -p --no-session --no-skills --no-prompt-templates`），任务文本经 stdin 传入而不是命令行参数，避免超长任务触发系统参数长度上限，也不会出现在进程列表里。解析其 JSON 事件流后，把子 agent 的输出压缩后回传主上下文。子 agent 的中间过程不会进入你的上下文。
 
 三种模式：
@@ -254,7 +256,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 超时与空回答：每次调用默认 30 分钟超时，可用 `timeoutMs` 覆盖（范围 1 秒到 60 分钟，所有模式共用）；chain 另有一条整链总时限，默认 60 分钟，可用 `chainTimeoutMs` 覆盖（范围 1 秒到 4 小时），每步实际超时取两者较小值。超时会依次发送 SIGTERM/SIGKILL，并以退出码 124、`stopReason: "timeout"` 判为失败。子进程正常退出但没有任何文本输出时同样判为失败（`stopReason: "empty"`），避免空回答被当成完成；只有思考块或工具调用的回答不算输出。
 
-并发与结果落盘：所有 subagent 调用共享一个进程级 FIFO 并发池，默认 4 个名额，可用 `PI_SUBAGENT_MAX_CONCURRENCY` 调整（1–16，未设置或非法值回退默认）。多个 parallel 批次同时发起时，超出名额的任务排队，不会无限拉起子进程。单条结果超过 20 KiB 时，完整输出会写入系统临时目录下的 `pi-subagent-outputs/<session-id>/`，模型只接收截断摘要与文件路径；成功与失败结果都会落盘，文件头部记录 `status`。文件上限 1 MiB，超出部分截断并标记。落盘失败不影响任务结果。扩展启动时会清理超过 `PI_SUBAGENT_ARTIFACT_MAX_AGE_DAYS`（默认 7）天的旧文件并删除变空的会话目录；落盘根目录可用 `PI_SUBAGENT_ARTIFACT_DIR` 覆盖。每次任务结束还会向同一会话目录的 `runs.jsonl` 追加一行审计记录（agent、task、exitCode、failureKind、tokens、cost、duration、artifactPath）；文件超过 1 MiB 时轮转为 `runs.1.jsonl`。task 只保留前 200 字符，可能包含敏感信息；文件权限为 0600，但不要依赖它隔离秘密。
+并发与结果落盘：所有 subagent 调用共享一个进程级 FIFO 并发池，默认 4 个名额，可用 `PI_SUBAGENT_MAX_CONCURRENCY` 调整（1–16，未设置或非法值回退默认）。多个 parallel 批次同时发起时，超出名额的任务排队，不会无限拉起子进程。单条结果超过 20 KiB 时，完整输出会写入系统临时目录下的 `pi-subagent-outputs/<session-id>/`，模型只接收截断摘要与文件路径；成功与失败结果都会落盘，文件头部记录 `status`。文件上限 1 MiB，超出部分截断并标记。落盘失败不影响任务结果。扩展启动时会清理超过 `PI_SUBAGENT_ARTIFACT_MAX_AGE_DAYS`（默认 7）天的旧文件并删除变空的会话目录；落盘根目录可用 `PI_SUBAGENT_ARTIFACT_DIR` 覆盖。每次任务结束还会向同一会话目录的 `runs.jsonl` 追加一行审计记录（agent、task、exitCode、failureKind、tokens、cost、duration、artifactPath）；文件超过 1 MiB 时轮转为 `runs.1.jsonl`；设置 `PI_SUBAGENT_AUDIT=off` 可关闭审计。task 只保留前 200 字符，可能包含敏感信息；文件权限为 0600，但不要依赖它隔离秘密。
 
 进度更新：每个子代理的流式进度最多 10 次/秒；首次立即发送，中间更新合并，完成、失败或取消时强制刷新最终状态，避免快速事件流放大 TUI 重渲染。
 
@@ -299,6 +301,7 @@ worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree:
 | `PI_SUBAGENT_MAX_COST_USD` | 未设置 | 单次调用的累计成本上限 |
 | `PI_SUBAGENT_MAX_TOKENS` | 未设置 | 单次调用的累计 token 上限 |
 | `PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE` | 未设置 | 为 `true` 时允许调用参数 `acceptance: false` 跳过验收 |
+| `PI_SUBAGENT_AUDIT` | 开启 | 设为 `off` 时关闭 `runs.jsonl` 审计，artifact 不受影响 |
 | `PI_SUBAGENT_ARTIFACT_MAX_AGE_DAYS` | `7` | 结果落盘保留天数，非法值回退默认 |
 | `PI_SUBAGENT_ARTIFACT_DIR` | 系统临时目录 | 结果落盘根目录 |
 

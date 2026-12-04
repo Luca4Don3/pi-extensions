@@ -1,0 +1,94 @@
+# Subagent 架构
+
+本文说明 subagent 扩展的模块职责、调用链与权限边界；用户配置见 [README](../README.md)。
+
+## 调用链
+
+```text
+pi 工具调用
+  → executeSubagent（execute.ts）
+      参数校验、agent 发现、模型/预算/作用域校验、single/parallel/chain 调度
+  → runSingleAgent（runner.ts）
+      写锁 / worktree 包装 → 启动 pi 子进程 → 解析 JSON 事件
+      → 空输出、JSON 契约、验收命令、artifact 落盘、审计
+  → 返回压缩摘要与工具详情
+```
+
+`/subagent-doctor` 走独立路径：发现 agent、检查定义与模型、汇总并发/嵌套/落盘/环境状态。
+
+## 模块职责
+
+| 模块 | 职责 |
+|---|---|
+| `index.ts` | 注册工具与命令，公共导出 |
+| `execute.ts` | 单/并行/链调度、参数校验、预算与作用域 |
+| `runner.ts` | 子进程启动、超时、进度节流、验收、落盘、审计 |
+| `render.ts` | `renderCall` / `renderResult` |
+| `commands.ts` | `/subagent-doctor` |
+| `params.ts` | 工具参数 schema 与类型 |
+| `types.ts` | `SingleResult`、`FailureKind`、`RunControls` 等 |
+| `format.ts` | 输出压缩、格式化、artifact/worktree 提示 |
+| `env.ts` | 深度、白名单、信任环境变量 |
+| `limiter.ts` | 共享池与 per-agent 并发池 |
+| `write-lock.ts` | 进程内 + 跨进程写锁 |
+| `worktree.ts` | opt-in git worktree 隔离 |
+| `acceptance.ts` | 验收命令执行 |
+| `artifact.ts` | 结果落盘、审计轮转、清理 |
+| `budget.ts` | 单次调用成本/用量预算 |
+| `chain.ts` | 链式占位符与校验 |
+| `doctor.ts` | 诊断报告格式化 |
+| `lint.ts` | agent 静态检查 |
+| `model-check.ts` | 模型存在性/歧义校验 |
+| `model-scope.ts` | 模型作用域 |
+| `agents.ts` | agent 发现与 frontmatter 解析 |
+| `model-config.ts` | 模型与思考等级解析 |
+| `concurrency.ts` | limiter 基础与空闲清理 |
+| `output-buffer.ts` | 输出缓冲与去重 |
+| `process-lifecycle.ts` | 子进程退出、信号与排空 |
+| `spawn-failure.ts` | 启动失败诊断 |
+| `usage.ts` | 用量统计与记录 |
+| `message-output.ts` | 结果提取 |
+
+## 权限边界
+
+**模型可控**：`agent`、`task`、`tasks`、`chain`、`agentScope`、`model`、`thinking`、`timeoutMs`、`chainTimeoutMs`、`worktree`、`acceptance`、`maxOutputChars`、`maxPreviousChars`、`cwd`、`confirmProjectAgents`。
+
+**只能由宿主或 agent 文件决定**：
+
+- `verify`、`verifyTimeoutMs`：验收命令（项目 agent 受信任确认保护）
+- `writes`、`worktree`、`maxConcurrency`、`tools`、`unsetEnv`、`inheritContextFiles`、`skills`、`extensions`、`output`、`allowed_subagents`
+- 环境变量：trust、并发、嵌套深度、模型作用域、成本/token 预算、审计开关、artifact 目录
+
+`acceptance: false` 是模型可控参数，但只有宿主设置 `PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE=true` 时才生效。
+
+## 并发与锁
+
+1. **per-agent limiter**：同一 agent 的 `maxConcurrency`
+2. **共享 limiter**：`PI_SUBAGENT_MAX_CONCURRENCY`，默认 4
+3. **写锁**：只读任务不取；写任务在同一仓库内串行，进程内 limiter + 跨进程文件锁
+4. **worktree**：独立工作树，跳过写锁
+
+获取顺序：写锁 → per-agent → 共享池。排队期间取消会立即退出。
+
+## 任务生命周期
+
+1. 发现 agent（user / project），校验名称与定义
+2. 解析模型、思考等级、超时（调用参数 > agent > 默认）
+3. 校验模型作用域、模型存在性、预算
+4. 获取写锁，或创建 worktree
+5. 启动 `pi --mode json` 子进程，任务经 stdin 传入
+6. 解析事件流，进度最多 10 次/秒
+7. 空输出、`output: json`、验收命令
+8. 大输出落盘，追加审计记录
+9. worktree 提交到分支或清理
+10. 返回摘要、详情与失败分类
+
+## 失败分类
+
+`spawn`、`timeout`、`aborted`、`empty`、`model`、`output`、`runtime`、`acceptance`、`budget`、`schema`。
+
+失败分类写入结果详情，并在错误文本与并行摘要中展示。
+
+## 测试
+
+离线测试不调用模型，使用 fake 子进程、真实 git 与 shell 命令。CI 在 Node 22/23/24 上执行 `npm run typecheck`、`npm test`、CodeQL 与代码分析。

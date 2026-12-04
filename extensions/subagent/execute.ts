@@ -20,7 +20,7 @@ import {
 	withArtifactNote,
 	withWorktreeNote,
 } from "./format.js";
-import { ALLOWED_AGENTS_ENV, SKIP_ACCEPTANCE_ENV, readAllowedAgents, readSubagentDepth, readTrustProjectAgents, resolveMaxDepth } from "./env.js";
+import { SKIP_ACCEPTANCE_ENV, readAllowedAgents, readSubagentDepth, readTrustProjectAgents, resolveMaxDepth } from "./env.js";
 import { addUsage, budgetExceeded, resolveBudget, type BudgetUsage } from "./budget.js";
 import { findDeniedModel, resolveModelScope } from "./model-scope.js";
 import { checkModel } from "./model-check.js";
@@ -28,8 +28,8 @@ import { renderChainTask, validateChainSteps } from "./chain.js";
 import { asAgentScope, asThinkingLevel, type SubagentParamsType } from "./params.js";
 import { runSingleAgent } from "./runner.js";
 import type { AcceptanceExec } from "./acceptance.js";
-import { isFailedResult, type OnUpdateCallback, type RecordUsage, type RunControls, type SingleResult, type SubagentDetails } from "./types.js";
-import { aggregateUsage, createUsageStats, formatUsageStats } from "./usage.js";
+import { isFailedResult, type OnUpdateCallback, type RecordUsage, type SingleResult, type SubagentDetails } from "./types.js";
+import { aggregateUsage, createUsageStats } from "./usage.js";
 import { getFinalOutput } from "./message-output.js";
 import { mapWithConcurrencyLimit } from "./concurrency.js";
 import { resolveModelConfig, type ResolvedModelConfig } from "./model-config.js";
