@@ -73,6 +73,7 @@ function formatAgent(agent: AgentConfig): string {
 	if (agent.verify) parts.push(`verify="${agent.verify}"`);
 	if (agent.verifyTimeoutMs) parts.push(`verifyTimeoutMs=${agent.verifyTimeoutMs}`);
 	if (agent.timeoutMs) parts.push(`timeoutMs=${agent.timeoutMs}`);
+	if (agent.writes !== undefined) parts.push(`writes=${agent.writes}`);
 	if (agent.skills === "inherit") parts.push("skills=inherit");
 	if (agent.inheritContextFiles === false) parts.push("context=none");
 	if (agent.extensions === "none") parts.push("extensions=none");

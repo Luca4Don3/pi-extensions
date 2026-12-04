@@ -29,6 +29,8 @@ export interface AgentConfig {
 	output?: "json";
 	/** 同一 agent 的最大并发数；未设置表示仅受共享池限制。 */
 	maxConcurrency?: number;
+	/** 是否视为写任务；未声明时根据 tools 推断。 */
+	writes?: boolean;
 	/** 是否继承项目/全局 AGENTS.md；false 时传 --no-context-files。 */
 	inheritContextFiles?: boolean;
 	/** 技能继承：inherit 时不传 --no-skills；未设置表示不加载。 */
@@ -140,6 +142,9 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 		const maxConcurrencyRaw = Number(frontmatter.maxConcurrency);
 		const maxConcurrency =
 			Number.isInteger(maxConcurrencyRaw) && maxConcurrencyRaw > 0 ? maxConcurrencyRaw : undefined;
+		const writesRaw = frontmatter.writes;
+		const writesValue = writesRaw === undefined ? undefined : String(writesRaw).trim().toLowerCase();
+		const writes = writesValue === "true" ? true : writesValue === "false" ? false : undefined;
 
 		agents.push({
 			name: frontmatter.name,
@@ -158,6 +163,7 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			timeoutMs,
 			output,
 			maxConcurrency,
+			writes,
 			inheritContextFiles,
 			skills,
 			extensions,

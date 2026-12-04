@@ -1,0 +1,117 @@
+/**
+ * 写互斥测试：写任务同仓库串行，只读任务并行。
+ */
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test, { after } from "node:test";
+import { createJiti } from "jiti";
+
+const jiti = createJiti(import.meta.url);
+const indexModule = await jiti.import(new URL("../index.ts", import.meta.url).pathname);
+const writeLock = await jiti.import(new URL("../write-lock.ts", import.meta.url).pathname);
+
+test("inferWrites 规则", () => {
+	assert.equal(writeLock.inferWrites({ writes: true, tools: ["read"] }), true);
+	assert.equal(writeLock.inferWrites({ writes: false, tools: ["read", "edit"] }), false);
+	assert.equal(writeLock.inferWrites({ tools: ["read", "edit"] }), true);
+	assert.equal(writeLock.inferWrites({ tools: ["read", "write"] }), true);
+	assert.equal(writeLock.inferWrites({ tools: ["read", "grep"] }), false);
+	assert.equal(writeLock.inferWrites({}), true);
+});
+
+test("repoKey 对同一仓库子目录返回相同键", () => {
+	const root = fs.mkdtempSync(join(resolve(".temp"), "subagent-repo-"));
+	try {
+		fs.mkdirSync(join(root, ".git"));
+		fs.mkdirSync(join(root, "a", "b"), { recursive: true });
+		assert.equal(writeLock.repoKey(join(root, "a")), writeLock.repoKey(join(root, "a", "b")));
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+const tools = [];
+indexModule.default({
+	registerTool: (tool) => tools.push(tool),
+	getThinkingLevel: () => "medium",
+	registerCommand: () => {},
+	exec: async () => ({ code: 0, stdout: "", stderr: "", killed: false }),
+});
+const tool = tools[0];
+
+fs.mkdirSync(resolve(".temp"), { recursive: true });
+const dir = fs.mkdtempSync(join(resolve(".temp"), "subagent-write-lock-"));
+const agentsDir = join(dir, ".pi", "agents");
+fs.mkdirSync(agentsDir, { recursive: true });
+fs.writeFileSync(join(agentsDir, "writer.md"), `---\nname: writer\ndescription: writer\ntools: read, edit\n---\nprompt\n`);
+fs.writeFileSync(join(agentsDir, "reader.md"), `---\nname: reader\ndescription: reader\ntools: read\n---\nprompt\n`);
+fs.writeFileSync(
+	join(agentsDir, "forced-reader.md"),
+	`---\nname: forced-reader\ndescription: forced reader\ntools: read, edit\nwrites: false\n---\nprompt\n`,
+);
+
+const ctx = {
+	cwd: dir,
+	model: { provider: "test", id: "offline" },
+	thinkingLevel: "medium",
+	hasUI: true,
+	ui: { confirm: async () => true },
+	sessionManager: { getSessionId: () => "test-session-write-lock" },
+};
+const previousArgv1 = process.argv[1];
+function withScript(code) {
+	const script = join(dir, `child-${Math.random().toString(36).slice(2)}.cjs`);
+	fs.writeFileSync(script, code);
+	process.argv[1] = script;
+	return () => {
+		process.argv[1] = previousArgv1;
+	};
+}
+after(() => {
+	process.argv[1] = previousArgv1;
+	fs.rmSync(dir, { recursive: true, force: true });
+	fs.rmSync(join(tmpdir(), "pi-subagent-outputs", "test-session-write-lock"), { recursive: true, force: true });
+});
+const invoke = (agent) =>
+	tool.execute("id", { agent, task: "t", agentScope: "project", confirmProjectAgents: true }, undefined, undefined, ctx);
+const sleepScript =
+	'setTimeout(()=>{console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:"ok"}],usage:{input:1},stopReason:"stop"}}));process.exit(0);},300);';
+
+test("同仓库写任务串行", async () => {
+	const restore = withScript(sleepScript);
+	try {
+		const started = Date.now();
+		await Promise.all([invoke("writer"), invoke("writer")]);
+		const elapsed = Date.now() - started;
+		assert.ok(elapsed >= 550, `写任务应串行，实际 ${elapsed}ms`);
+	} finally {
+		restore();
+	}
+});
+
+test("只读任务并行", async () => {
+	const restore = withScript(sleepScript);
+	try {
+		const started = Date.now();
+		await Promise.all([invoke("reader"), invoke("reader")]);
+		const elapsed = Date.now() - started;
+		assert.ok(elapsed < 550, `只读任务应并行，实际 ${elapsed}ms`);
+	} finally {
+		restore();
+	}
+});
+
+test("writes:false 可强制只读并行", async () => {
+	const restore = withScript(sleepScript);
+	try {
+		const started = Date.now();
+		await Promise.all([invoke("forced-reader"), invoke("forced-reader")]);
+		const elapsed = Date.now() - started;
+		assert.ok(elapsed < 550, `强制只读应并行，实际 ${elapsed}ms`);
+	} finally {
+		restore();
+	}
+});

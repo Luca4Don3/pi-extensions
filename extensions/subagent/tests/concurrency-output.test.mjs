@@ -47,7 +47,7 @@ test('普通失败结果仍执行全部独立任务', async () => {
 fs.mkdirSync(resolve('.temp'),{recursive:true});
 const dir=fs.mkdtempSync(join(resolve('.temp'),'subagent-concurrency-'));
 fs.mkdirSync(join(dir,'.pi','agents'),{recursive:true});
-fs.writeFileSync(join(dir,'.pi','agents','controlled.md'),'---\nname: controlled\ndescription: 测试\n---\n测试');
+fs.writeFileSync(join(dir,'.pi','agents','controlled.md'),'---\nname: controlled\ndescription: 测试\ntools: read\n---\n测试');
 const tools=[];
 const TASK_CTX={model:{provider:'test',id:'test'},thinkingLevel:'medium'};
 (await jiti.import(new URL('../index.ts',import.meta.url).pathname)).default({registerTool:t=>{const run=t.execute.bind(t);t.execute=(id,params,signal,onUpdate,ctx)=>run(id,params,signal,onUpdate,{...TASK_CTX,...(ctx??{})});tools.push(t);},getThinkingLevel:()=>'medium',registerCommand:()=>{}});
