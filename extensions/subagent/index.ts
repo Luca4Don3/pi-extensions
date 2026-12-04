@@ -393,6 +393,13 @@ function isFailedResult(result: SingleResult): boolean {
 	);
 }
 
+export function formatAvailableAgents(agents: readonly AgentConfig[]): string {
+	if (agents.length === 0) {
+		return "none（未发现 agent；请在 ~/.pi/agent/agents/*.md 或 .pi/agents/*.md 创建，示例见插件 examples/agents/）";
+	}
+	return agents.map((agent) => `${agent.name} (${agent.source})`).join(", ");
+}
+
 async function runSingleAgent(
 	defaultCwd: string,
 	agents: AgentConfig[],
@@ -448,7 +455,7 @@ async function runSingleAgentUnqueued(
 	const agent = agents.find((a) => a.name === agentName);
 
 	if (!agent) {
-		const available = agents.map((a) => `"${a.name}"`).join(", ") || "none";
+		const available = formatAvailableAgents(agents);
 		return {
 			agent: agentName,
 			agentSource: "unknown",
@@ -896,14 +903,14 @@ export default function (pi: ExtensionAPI) {
 			"Project-local agents require confirmation unless the host authorizes skipping it with PI_SUBAGENT_TRUST_PROJECT_AGENTS=true; the confirmProjectAgents parameter is model-controlled and never grants that trust.",
 		].join("\n"),
 		promptSnippet:
-			"Delegate a self-contained task to an isolated subagent (scout / planner / coder / reviewer) when raw output would flood your context",
+			"Delegate a self-contained task to an isolated subagent when raw output would flood your context; choose among discovered agents by their description",
 		promptGuidelines: [
 			"Decide per task rather than defaulting to delegation: delegate self-contained work whose raw output you would not reuse; do the work directly when it is a small edit at a known location, a single command, or something already answered in your context.",
 			"Never delegate before understanding the problem — survey just enough yourself to write a self-contained task, then hand off the expensive part.",
 			"Each subagent cannot see your conversation: the task must carry all needed context, and its reply is a compressed summary, so ask for the details you will actually need.",
 			"Do not delegate trivial edits, steps that need the user's confirmation, or work whose answer is already in your context — that only adds a round trip.",
 			"Use parallel mode only for genuinely independent tasks that share neither files nor ordering; otherwise run them one at a time.",
-			"Use chain mode only when each step consumes the previous step's output on the same target (e.g. scout → planner → coder). Do not run a chain as a ritual for routine changes.",
+			"Use chain mode only when each step consumes the previous step's output on the same target (e.g. agent A → agent B → agent C). Do not run a chain as a ritual for routine changes.",
 			"If a subagent returns an unclear or insufficient summary, re-run it with a narrower task instead of guessing from the summary.",
 			"Subagents run locally without SSH access; remote deployment and server operations belong in the main session.",
 		],
@@ -1088,7 +1095,7 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (modeCount !== 1) {
-				const available = agents.map((a) => `${a.name} (${a.source})`).join(", ") || "none";
+				const available = formatAvailableAgents(agents);
 				return {
 					content: [
 						{
@@ -1417,7 +1424,7 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
-			const available = agents.map((a) => `${a.name} (${a.source})`).join(", ") || "none";
+			const available = formatAvailableAgents(agents);
 			return {
 				content: [{ type: "text", text: `Invalid parameters. Available agents: ${available}` }],
 				details: makeDetails("single")([]),

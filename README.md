@@ -205,6 +205,8 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 { "agent": "scout", "task": "定位 subagent 的 agent 发现逻辑" }
 ```
 
+以下角色名（`scout` / `coder` 等）仅为示例，实际名称取决于你在 agent 目录中的定义。
+
 ```json
 { "chain": [
   { "agent": "scout", "task": "定位相关代码" },
@@ -271,7 +273,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | `model` | 可选；该 agent 的默认模型，`inherit` 表示父会话模型；调用参数可覆盖 |
 | `maxOutputChars` / `maxPreviousChars` | 回传主上下文的压缩上限 |
 
-仓库自带一套示例定义（scout / planner / coder / reviewer）：
+插件不内置角色，agent 完全由用户或项目定义。仓库在 `extensions/subagent/examples/agents/` 提供一组示例（scout / planner / coder / reviewer），需要手动复制到发现路径：
 
 ```bash
 mkdir -p ~/.pi/agent/agents
