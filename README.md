@@ -236,6 +236,8 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 并发与结果落盘：所有 subagent 调用共享一个进程级 FIFO 并发池，默认 4 个名额，可用 `PI_SUBAGENT_MAX_CONCURRENCY` 调整（1–16，未设置或非法值回退默认）。多个 parallel 批次同时发起时，超出名额的任务排队，不会无限拉起子进程。单条结果超过 20 KiB 时，完整输出会写入系统临时目录下的 `pi-subagent-outputs/<session-id>/`，模型只接收截断摘要与文件路径；成功与失败结果都会落盘，文件头部记录 `status`。文件上限 1 MiB，超出部分截断并标记。落盘失败不影响任务结果。扩展启动时会清理超过 7 天的旧文件并删除变空的会话目录；落盘根目录可用 `PI_SUBAGENT_ARTIFACT_DIR` 覆盖。
 
+进度更新：每个子代理的流式进度最多 10 次/秒；首次立即发送，中间更新合并，完成、失败或取消时强制刷新最终状态，避免快速事件流放大 TUI 重渲染。
+
 嵌套限制：子代理进程通过 `PI_SUBAGENT_DEPTH` 记录层级，主会话为 0；默认最多 2 层，可用 `PI_SUBAGENT_MAX_DEPTH` 调整（0 表示不限制）。达到上限时会在启动任何子进程前拒绝。agent frontmatter 可用 `allowed_subagents`（或 `subagent_agents`）限定它能继续派发哪些角色，未设置表示不限制；白名单只对直接子代生效，不会沿链继承。
 
 模型作用域：宿主可用 `PI_SUBAGENT_ALLOWED_MODELS` 限制子代理可用的模型，格式为逗号分隔的 `provider/id` glob（只 `*` 是通配符，大小写不敏感）；字面量 `inherit` 展开为父会话当前模型。未设置表示不限制。越界模型（包括 `model` 参数覆盖）会在启动子进程前拒绝，模型无法绕过。

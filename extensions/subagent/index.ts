@@ -499,15 +499,9 @@ async function runSingleAgentUnqueued(
 		maxOutputChars,
 	};
 
-	const emitUpdate = () => {
-		if (onUpdate) {
-			const output = compactText(getFinalOutput(currentResult.messages), maxOutputChars, "subagent output");
-			onUpdate({
-				content: [{ type: "text", text: output || "(running...)" }],
-				details: makeDetails([currentResult]),
-			});
-		}
-	};
+	// 由子进程事件流驱动；节流器在 Promise 内赋值，完成时由 flushUpdate 强制刷新。
+	let emitUpdate = () => {};
+	let flushUpdate = () => {};
 
 	try {
 		if (signal?.aborted) throw new Error("Subagent was aborted");
@@ -559,6 +553,56 @@ async function runSingleAgentUnqueued(
 					if (cancel) outputAbort.abort();
 				}
 			};
+			// 进度节流：每个子代理最多 10 次/秒；首次立即，中间合并，完成时强制刷新。
+			const UPDATE_INTERVAL_MS = 100;
+			let lastEmit = 0;
+			let updateTimer: ReturnType<typeof setTimeout> | undefined;
+			let updatePending = false;
+			const emitNow = () => {
+				if (!onUpdate) return;
+				const output = compactText(getFinalOutput(currentResult.messages), maxOutputChars, "subagent output");
+				onUpdate({
+					content: [{ type: "text", text: output || "(running...)" }],
+					details: makeDetails([currentResult]),
+				});
+				lastEmit = Date.now();
+			};
+			const guardedEmit = () => {
+				try {
+					emitNow();
+				} catch (error) {
+					// 异步定时器中的异常不能逃逸；记为首错并停止输出。
+					callbackFailed = true;
+					firstCallbackError = error;
+					outputAbort.abort();
+				}
+			};
+			emitUpdate = () => {
+				if (!onUpdate || callbackFailed || outputFailed) return;
+				const elapsed = Date.now() - lastEmit;
+				if (elapsed >= UPDATE_INTERVAL_MS) {
+					guardedEmit();
+					return;
+				}
+				updatePending = true;
+				if (updateTimer) return;
+				updateTimer = setTimeout(() => {
+					updateTimer = undefined;
+					if (!updatePending || callbackFailed || outputFailed) return;
+					updatePending = false;
+					guardedEmit();
+				}, Math.max(0, UPDATE_INTERVAL_MS - elapsed));
+			};
+			flushUpdate = () => {
+				if (updateTimer) {
+					clearTimeout(updateTimer);
+					updateTimer = undefined;
+				}
+				updatePending = false;
+				if (callbackFailed || outputFailed) return;
+				guardedEmit();
+			};
+
 			const seenToolCallIds = new ToolIdBuffer();
 			const messages = new MessageBuffer(currentResult.messages);
 			const stderr = new TailBuffer();
@@ -665,10 +709,12 @@ async function runSingleAgentUnqueued(
 				currentResult.errorMessage = currentResult.errorMessage
 					? `${currentResult.errorMessage}\n${diagnostic}` : diagnostic;
 			}).then((code) => {
+				flushUpdate();
 				clearTimeoutTimer();
 				if (callbackFailed) reject(firstCallbackError);
 				else resolve(timedOut ? 124 : outputFailed ? 1 : code);
 			}, (error) => {
+				flushUpdate();
 				clearTimeoutTimer();
 				if (timedOut) resolve(124);
 				else if (callbackFailed) reject(firstCallbackError);
@@ -757,7 +803,7 @@ async function runSingleAgentUnqueued(
 		currentResult.failureKind ??= signal?.aborted ? "aborted" : "runtime";
 		currentResult.spawnError = undefined;
 		try {
-			emitUpdate();
+			flushUpdate();
 		} catch {
 			// 错误状态通知失败不能覆盖原始异常，包括 falsy 抛出值。
 		}
