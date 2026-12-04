@@ -37,6 +37,8 @@ import {
 } from "./acceptance.js";
 import { renderChainTask, validateChainSteps } from "./chain.js";
 import { findDeniedModel, resolveModelScope } from "./model-scope.js";
+import { checkModel } from "./model-check.js";
+import { lintAgents } from "./lint.js";
 import { collectArtifactStats, formatDoctorReport } from "./doctor.js";
 import { LineBuffer, TailBuffer, MessageBuffer, ToolIdBuffer } from "./output-buffer.js";
 import { describeSpawnFailure } from "./spawn-failure.js";
@@ -1033,12 +1035,17 @@ export default function (pi: ExtensionAPI) {
 					model: ctx.model,
 					thinkingLevel: parentThinking,
 				};
-				const resolveTaskConfig = (agent: string, thinking?: unknown) =>
-					resolveModelConfig(
+				const resolveTaskConfig = (agent: string, thinking?: unknown) => {
+					const agentModel = agents.find((item) => item.name === agent)?.model;
+					return resolveModelConfig(
 						parentModelConfig,
-						{ model: params.model, thinking: asThinkingLevel(thinking) ?? asThinkingLevel(params.thinking) },
+						{
+							model: params.model ?? agentModel,
+							thinking: asThinkingLevel(thinking) ?? asThinkingLevel(params.thinking),
+						},
 						agent,
 					);
+				};
 				modelConfigs = hasChain
 					? params.chain!.map((step) => resolveTaskConfig(step.agent, step.thinking))
 					: hasTasks
@@ -1055,6 +1062,15 @@ export default function (pi: ExtensionAPI) {
 					throw new Error(
 						`模型 ${deniedModel} 不在允许范围（${modelScope!.join(", ")}）。可用 PI_SUBAGENT_ALLOWED_MODELS 调整。`,
 					);
+				}
+				// 模型存在性：启动前解析宿主 registry，避免拼写错误浪费一次子进程启动。
+				const registryModels = ctx.modelRegistry?.getAll?.() ?? [];
+				if (registryModels.length > 0) {
+					const candidates = registryModels.map((entry) => ({ provider: entry.provider, id: entry.id }));
+					for (const config of modelConfigs) {
+						const check = checkModel(config.model, candidates);
+						if (!check.ok) throw new Error(check.message);
+					}
 				}
 			} catch (error) {
 				return {
@@ -1637,6 +1653,18 @@ export default function (pi: ExtensionAPI) {
 		description: "检查 subagent 的 agent、并发、嵌套与结果落盘配置",
 		handler: async (_args, ctx) => {
 			const discovery = discoverAgents(ctx.cwd, "both");
+			const toolNames = new Set((pi.getAllTools?.() ?? []).map((tool) => tool.name));
+			const issues = lintAgents(discovery.agents, toolNames);
+			const registryModels = ctx.modelRegistry?.getAll?.() ?? [];
+			const candidates = registryModels.map((model) => ({ provider: model.provider, id: model.id }));
+			if (candidates.length > 0) {
+				for (const agent of discovery.agents) {
+					const agentModel = agent.model?.trim();
+					if (!agentModel || agentModel.toLowerCase() === "inherit") continue;
+					const check = checkModel(agentModel, candidates);
+					if (!check.ok) issues.push({ agent: agent.name, message: check.message ?? "模型不可用" });
+				}
+			}
 			const report = formatDoctorReport({
 				cwd: ctx.cwd,
 				agents: discovery.agents,
@@ -1649,6 +1677,7 @@ export default function (pi: ExtensionAPI) {
 				},
 				depth: { current: readSubagentDepth(), max: resolveMaxDepth() },
 				artifacts: await collectArtifactStats(artifactRoot()),
+				issues,
 			});
 			ctx.ui.notify(report, "info");
 		},
