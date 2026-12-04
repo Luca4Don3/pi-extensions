@@ -237,6 +237,8 @@ async function runSingleAgentUnqueued(
 
 		if (signal?.aborted) throw new Error("Subagent was aborted");
 		let timedOut = false;
+		let turnsExceeded = false;
+		const maxTurns = controls.maxTurns ?? agent.maxTurns;
 		const exitCode = await new Promise<number>((resolve, reject) => {
 			const invocation = getPiInvocation(args);
 			const proc = spawn(invocation.command, invocation.args, {
@@ -351,7 +353,7 @@ async function runSingleAgentUnqueued(
 			};
 
 			const processLine = (line: string) => {
-				if (callbackFailed || outputFailed || !line.trim()) return;
+				if (callbackFailed || outputFailed || turnsExceeded || !line.trim()) return;
 				let event: any;
 				try {
 					event = JSON.parse(line);
@@ -369,16 +371,32 @@ async function runSingleAgentUnqueued(
 
 					if (msg.role === "assistant") {
 						accumulateUsage(currentResult.usage, msg.usage);
+						if (maxTurns && currentResult.usage.turns > maxTurns && !turnsExceeded) {
+							turnsExceeded = true;
+							currentResult.stopReason = "turns";
+							currentResult.failureKind = "turns";
+							currentResult.errorMessage = `子代理超过最大轮次 ${maxTurns}，已终止`;
+							outputAbort.abort();
+							return;
+						}
 						// 逐条上报，父会话统计与子进程实际产生的每条响应一一对应；中断或失败前
 						// 已返回的消息同样计入，避免成本漏报。
 						const usageRecord = buildUsageRecord(agentName, msg);
 						if (usageRecord) recordUsage?.(usageRecord);
 						if (!currentResult.model && msg.model) currentResult.model = msg.model;
 						// 超时后保留超时原因，避免被终止前的最后一条消息覆盖。
-						if (msg.stopReason && currentResult.stopReason !== "timeout")
+						if (
+							msg.stopReason &&
+							currentResult.stopReason !== "timeout" &&
+							currentResult.stopReason !== "turns"
+						)
 							currentResult.stopReason = msg.stopReason;
 						if (msg.stopReason === "error") currentResult.failureKind ??= "model";
-						if (msg.errorMessage && currentResult.stopReason !== "timeout")
+						if (
+							msg.errorMessage &&
+							currentResult.stopReason !== "timeout" &&
+							currentResult.stopReason !== "turns"
+						)
 							currentResult.errorMessage = msg.errorMessage;
 					}
 					syncLimits();
@@ -434,11 +452,12 @@ async function runSingleAgentUnqueued(
 				flushUpdate();
 				clearTimeoutTimer();
 				if (callbackFailed) reject(firstCallbackError);
-				else resolve(timedOut ? 124 : outputFailed ? 1 : code);
+				else resolve(turnsExceeded ? 1 : timedOut ? 124 : outputFailed ? 1 : code);
 			}, (error) => {
 				flushUpdate();
 				clearTimeoutTimer();
-				if (timedOut) resolve(124);
+				if (turnsExceeded) resolve(1);
+				else if (timedOut) resolve(124);
 				else if (callbackFailed) reject(firstCallbackError);
 				else if (outputFailed && !signal?.aborted) resolve(1);
 				else reject(error);

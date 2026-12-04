@@ -237,7 +237,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 ] }
 ```
 
-其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`worktree`、`cwd`、`model`、`thinking`。chain 的每个步骤可设置 `id`，后续步骤用 `{steps.id}` 引用该步输出，不受 `{previous}` 只能取上一步的限制。
+其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`maxTurns`、`worktree`、`cwd`、`model`、`thinking`。chain 的每个步骤可设置 `id`，后续步骤用 `{steps.id}` 引用该步输出，不受 `{previous}` 只能取上一步的限制。
 
 模型与思考等级：`model` 接受 `provider/id`，可带 `:thinking` 后缀，用于覆盖本次调用的模型；`thinking` 按任务指定思考等级，优先于模型后缀。两者都可以放在 single 顶层、`tasks[]` 或 `chain[]` 的每一项里。省略时继承主会话模型，思考等级按角色取保守默认（侦查 `low`，其他 `medium`），且任何取值都不得超过主会话当前等级；越界会在启动子进程前显式失败，不会等到链式执行中途才报错。
 
@@ -254,6 +254,8 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 授权值校验发生在启动任何子进程之前，因此“参数模式错误 + 授权值非法”同时出现时会先报配置错误；调用方应先修正环境变量。
 
 执行期固定上限：标准输出单行 1 MiB、标准错误尾部 64 KiB、消息缓存 256 条且总计 2 MiB、工具去重标识 1024 个且单个不超过 4 KiB。缓存淘汰会在结果详情中标记；单行或去重超限会停止进程并明确失败，用量可能不完整。正常退出码为零才视为成功；信号退出记录信号并判为失败。进程退出后只允许排空管道 1 秒，逾期关闭本地管道并报告输出不完整，不将其视为成功。
+
+轮次上限：长检索或多工具任务可设置 `maxTurns`（调用参数或 agent frontmatter）。超过后终止子代理，返回 `failureKind: "turns"`，已产生的输出与用量保留。默认不限制；建议给检索类角色设置 60–100。
 
 超时与空回答：每次调用默认 30 分钟超时，可用 `timeoutMs` 覆盖（范围 1 秒到 60 分钟，所有模式共用）；chain 另有一条整链总时限，默认 60 分钟，可用 `chainTimeoutMs` 覆盖（范围 1 秒到 4 小时），每步实际超时取两者较小值。超时会依次发送 SIGTERM/SIGKILL，并以退出码 124、`stopReason: "timeout"` 判为失败。子进程正常退出但没有任何文本输出时同样判为失败（`stopReason: "empty"`），避免空回答被当成完成；只有思考块或工具调用的回答不算输出。
 
@@ -275,7 +277,7 @@ worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree:
 
 环境隔离：子进程默认继承父进程环境。agent frontmatter 可用 `unsetEnv`（逗号分隔）在启动前移除指定变量；代码控制的 `PI_SUBAGENT_DEPTH` / `PI_SUBAGENT_ALLOWED_AGENTS` 不会被覆盖。不要移除模型调用所需的凭据变量，否则子代理无法运行。
 
-失败分类：结果详情的 `failureKind` 区分 `spawn`（无法启动）、`timeout`、`aborted`、`empty`（无文本输出）、`model`（模型返回 error）、`output`（输出超限）、`runtime`（其他异常）、`acceptance`（验收命令未通过）、`budget`（用量预算耗尽）、`schema`（output: json 解析失败）。错误文本与并行摘要也会带上分类，便于决定重试、缩小任务还是放弃。
+失败分类：结果详情的 `failureKind` 区分 `spawn`（无法启动）、`timeout`、`aborted`、`empty`（无文本输出）、`model`（模型返回 error）、`output`（输出超限）、`runtime`（其他异常）、`acceptance`（验收命令未通过）、`budget`（用量预算耗尽）、`schema`（output: json 解析失败）、`turns`（超过最大轮次）。错误文本与并行摘要也会带上分类，便于决定重试、缩小任务还是放弃。
 
 验收命令：agent frontmatter 可声明 `verify`，子代理正常完成后在相同工作目录执行该命令（默认 5 分钟超时，可用 `verifyTimeoutMs` 调整，最大 15 分钟）。命令只来自 agent 定义，模型无法传入；项目级 agent 的 `verify` 受项目信任确认保护。非 0 退出或超时会把任务判为失败（`failureKind: "acceptance"`），错误文本附带退出码与输出尾部。调用参数 `acceptance: false` 默认无效，只有宿主设置 `PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE=true` 时才允许跳过。验收命令在父进程环境执行，继承完整环境，不受 agent 的 `unsetEnv` 影响；不要把秘密放进任务文本或验收命令，也不要用验收命令做权限隔离。
 
@@ -326,6 +328,7 @@ agent frontmatter 字段见下一节。
 | `model` | 可选；该 agent 的默认模型，`inherit` 表示父会话模型；调用参数可覆盖 |
 | `timeoutMs` | 可选；该 agent 的默认运行超时，调用参数可覆盖 |
 | `maxConcurrency` | 可选；同一 agent 的最大并发数，未设置时只受共享池限制 |
+| `maxTurns` | 可选；最大 assistant 轮次，超过后终止；未设置表示不限制 |
 | `writes` | 可选；是否视为写任务；未设置时按 `tools` 含 `edit`/`write` 推断，未声明 `tools` 视为写 |
 | `worktree` | 可选；是否在临时 git worktree 中运行 |
 | `output` | 可选；`json` 时父进程校验最终输出，解析失败标 `failureKind: "schema"` |
