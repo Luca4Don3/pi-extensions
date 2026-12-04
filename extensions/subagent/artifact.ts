@@ -9,7 +9,16 @@ export const ARTIFACT_THRESHOLD_BYTES = 20 * 1024;
 /** 落盘内容的硬上限，防止超大输出耗尽磁盘。 */
 export const MAX_ARTIFACT_BYTES = 1024 * 1024;
 /** 落盘文件的保留时长：超过该年龄的文件在启动时清理。 */
-export const ARTIFACT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const DEFAULT_ARTIFACT_MAX_AGE_DAYS = 7;
+export const ARTIFACT_MAX_AGE_DAYS_ENV = "PI_SUBAGENT_ARTIFACT_MAX_AGE_DAYS";
+
+/** 读取保留天数；未设置或非法值回退默认 7 天。 */
+export function artifactMaxAgeMs(env: NodeJS.ProcessEnv = process.env): number {
+	const raw = env[ARTIFACT_MAX_AGE_DAYS_ENV]?.trim();
+	const days = Number(raw);
+	const effective = Number.isFinite(days) && days > 0 ? days : DEFAULT_ARTIFACT_MAX_AGE_DAYS;
+	return effective * 24 * 60 * 60 * 1000;
+}
 
 /** 落盘根目录；可用 PI_SUBAGENT_ARTIFACT_DIR 覆盖（主要用于测试与自定义位置）。 */
 export function artifactRoot(): string {
@@ -90,6 +99,27 @@ export async function writeArtifact(input: ArtifactInput): Promise<ArtifactResul
 	return { path: filePath, bytes: Buffer.byteLength(content, "utf8"), truncated };
 }
 
+/** 运行审计记录：每任务一行，写入会话目录的 runs.jsonl。 */
+export interface AuditRecord {
+	agent: string;
+	task: string;
+	exitCode: number;
+	failureKind?: string;
+	stopReason?: string;
+	tokens: number;
+	costUsd: number;
+	durationMs: number;
+	artifactPath?: string;
+}
+
+/** 追加一行审计记录；调用方负责吞掉失败。 */
+export async function appendAudit(sessionId: string, record: AuditRecord): Promise<void> {
+	const dir = artifactDirectory(sessionId);
+	await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+	const line = `${JSON.stringify({ ts: new Date().toISOString(), ...record })}\n`;
+	await fs.promises.appendFile(path.join(dir, "runs.jsonl"), line, { encoding: "utf8", mode: 0o600 });
+}
+
 /**
  * 清理过期结果文件，并在目录变空时删除它。
  * 默认在扩展加载时调用一次；任何错误都被忽略，不影响主流程。
@@ -98,7 +128,7 @@ export async function cleanupArtifacts(
 	options: { root?: string; maxAgeMs?: number; now?: number } = {},
 ): Promise<number> {
 	const root = options.root ?? artifactRoot();
-	const maxAgeMs = options.maxAgeMs ?? ARTIFACT_MAX_AGE_MS;
+	const maxAgeMs = options.maxAgeMs ?? artifactMaxAgeMs();
 	const now = options.now ?? Date.now();
 	let removed = 0;
 	let entries: fs.Dirent[];

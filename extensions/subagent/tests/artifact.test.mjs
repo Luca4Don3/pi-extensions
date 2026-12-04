@@ -13,9 +13,12 @@ import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
 const {
+	ARTIFACT_MAX_AGE_DAYS_ENV,
 	ARTIFACT_THRESHOLD_BYTES,
+	DEFAULT_ARTIFACT_MAX_AGE_DAYS,
 	MAX_ARTIFACT_BYTES,
 	artifactDirectory,
+	artifactMaxAgeMs,
 	cleanupArtifacts,
 	formatArtifact,
 	shouldPersistOutput,
@@ -128,4 +131,12 @@ test("清理过期文件并删除空目录", async () => {
 test("清理不存在的根目录不抛错", async () => {
 	const root = path.join(os.tmpdir(), "pi-subagent-cleanup-missing-" + Date.now());
 	assert.equal(await cleanupArtifacts({ root }), 0);
+});
+
+test("保留天数可由环境变量覆盖，非法值回退默认", () => {
+	const day = 24 * 60 * 60 * 1000;
+	assert.equal(artifactMaxAgeMs({}), DEFAULT_ARTIFACT_MAX_AGE_DAYS * day);
+	assert.equal(artifactMaxAgeMs({ [ARTIFACT_MAX_AGE_DAYS_ENV]: "1" }), day);
+	assert.equal(artifactMaxAgeMs({ [ARTIFACT_MAX_AGE_DAYS_ENV]: "0" }), DEFAULT_ARTIFACT_MAX_AGE_DAYS * day);
+	assert.equal(artifactMaxAgeMs({ [ARTIFACT_MAX_AGE_DAYS_ENV]: "abc" }), DEFAULT_ARTIFACT_MAX_AGE_DAYS * day);
 });

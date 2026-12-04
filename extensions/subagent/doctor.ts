@@ -21,6 +21,8 @@ export interface DoctorInput {
 	issues?: AgentLintIssue[];
 	/** 同名 agent 被覆盖的记录。 */
 	conflicts?: AgentConflict[];
+	/** 关键环境变量的原始值与生效值。 */
+	environment?: { key: string; raw?: string; effective: string }[];
 }
 
 function formatBytes(bytes: number): string {
@@ -103,10 +105,10 @@ export function formatDoctorReport(input: DoctorInput): string {
 	);
 	if (input.agents.length === 0) {
 		lines.push("", "没有发现 agent 定义。检查 ~/.pi/agent/agents/*.md 或 .pi/agents/*.md。");
-		return lines.join("\n");
+	} else {
+		lines.push("", "Agents:");
+		for (const agent of input.agents) lines.push(formatAgent(agent));
 	}
-	lines.push("", "Agents:");
-	for (const agent of input.agents) lines.push(formatAgent(agent));
 	if (input.issues?.length) {
 		lines.push("", "配置问题:");
 		for (const issue of input.issues) lines.push(`- ${issue.agent}: ${issue.message}`);
@@ -115,6 +117,13 @@ export function formatDoctorReport(input: DoctorInput): string {
 		lines.push("", "同名覆盖:");
 		for (const conflict of input.conflicts) {
 			lines.push(`- ${conflict.name}: ${conflict.winnerSource} 覆盖 ${conflict.overriddenSource}`);
+		}
+	}
+	if (input.environment?.length) {
+		lines.push("", "环境:");
+		for (const item of input.environment) {
+			const raw = item.raw?.trim();
+			lines.push(`- ${item.key}=${raw ? raw : "(未设置)"} → ${item.effective}`);
 		}
 	}
 	return lines.join("\n");
