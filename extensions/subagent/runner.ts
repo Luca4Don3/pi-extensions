@@ -223,7 +223,6 @@ async function runSingleAgentUnqueued(
 				currentResult.stopReason = "error";
 				currentResult.failureKind = "runtime";
 				currentResult.errorMessage = (error as Error).message;
-				await recordAudit();
 				return currentResult;
 			}
 		}
@@ -532,7 +531,6 @@ async function runSingleAgentUnqueued(
 				}
 			}
 		}
-		await recordAudit();
 		return currentResult;
 	} catch (error) {
 		currentResult.exitCode = 1;
@@ -552,7 +550,6 @@ async function runSingleAgentUnqueued(
 		} catch {
 			// 错误状态通知失败不能覆盖原始异常，包括 falsy 抛出值。
 		}
-		await recordAudit();
 		throw error;
 	} finally {
 		if (worktreeInfo) {
@@ -566,6 +563,12 @@ async function runSingleAgentUnqueued(
 				currentResult.errorMessage = currentResult.errorMessage
 					? `${currentResult.errorMessage}\n${message}`
 					: message;
+				// 任务本身可能已成功，但收尾失败不能被当成成功。
+				if (currentResult.exitCode === 0 && currentResult.failureKind === undefined) {
+					currentResult.exitCode = 1;
+					currentResult.stopReason = "error";
+					currentResult.failureKind = "runtime";
+				}
 			}
 		}
 		if (tmpPromptPath)
@@ -580,6 +583,8 @@ async function runSingleAgentUnqueued(
 			} catch {
 				/* ignore */
 			}
+		// 审计放在 finally，确保 worktree 收尾后的最终状态被记录。
+		await recordAudit();
 	}
 }
 

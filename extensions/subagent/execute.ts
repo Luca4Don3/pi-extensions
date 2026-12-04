@@ -274,6 +274,18 @@ export async function executeSubagent(
 			}
 
 			if (params.chain && params.chain.length > 0) {
+				if (params.worktree) {
+					return {
+						content: [
+							{
+								type: "text",
+								text: "worktree 模式不支持 chain：每个步骤使用独立工作树，前一步改动不会进入下一步。请改用 single/parallel，或去掉 worktree。",
+							},
+						],
+						details: makeDetails("chain")([]),
+						isError: true,
+					};
+				}
 				const chainError = validateChainSteps(params.chain);
 				if (chainError) {
 					return {
@@ -502,7 +514,8 @@ export async function executeSubagent(
 					const output = getFinalOutput(r.messages);
 					const preview = output.slice(0, 100) + (output.length > 100 ? "..." : "");
 					const kind = r.failureKind || r.stopReason || "error";
-					return `[${r.agent}] ${succeeded(r) ? "completed" : `failed (${kind})`}: ${preview || "(no output)"}`;
+					const branch = r.worktree?.branch ? ` → ${r.worktree.branch}` : "";
+					return `[${r.agent}] ${succeeded(r) ? "completed" : `failed (${kind})`}${branch}: ${preview || "(no output)"}`;
 				});
 				return {
 					content: [

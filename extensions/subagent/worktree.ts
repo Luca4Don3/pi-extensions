@@ -63,11 +63,11 @@ async function removeWorktree(info: WorktreeInfo): Promise<void> {
  * 失败时也尝试删除工作树；未提交的改动会丢失，调用方需在文档中说明。
  */
 export async function finalizeWorktree(info: WorktreeInfo, label: string): Promise<WorktreeInfo> {
-	let dirty = "";
+	let dirty: string;
 	try {
 		dirty = await git(info.path, ["status", "--porcelain"]);
-	} catch {
-		dirty = "";
+	} catch (error) {
+		throw new Error(`worktree 状态检查失败（保留 ${info.path}）：${(error as Error).message}`);
 	}
 	if (!dirty) {
 		await removeWorktree(info);
@@ -86,8 +86,10 @@ export async function finalizeWorktree(info: WorktreeInfo, label: string): Promi
 			`pi-agent: ${label}`,
 		]);
 		await git(info.path, ["branch", branch]);
-	} finally {
-		await removeWorktree(info);
+	} catch (error) {
+		// 保留工作树，避免提交失败时把改动一并删掉。
+		throw new Error(`worktree 收尾失败（保留 ${info.path}）：${(error as Error).message}`);
 	}
+	await removeWorktree(info);
 	return { ...info, branch, mergeCommand: `git merge ${branch}` };
 }

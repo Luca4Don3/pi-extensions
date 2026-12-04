@@ -260,7 +260,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 并行写入：只读任务可以并行；写任务（`writes: true`，或 `tools` 含 `edit`/`write`，或未声明 `tools`）在同一仓库内串行，避免互相覆盖、git 索引锁与测试干扰。仓库键向上查找最近的 `.git`，子目录共用同一把锁；只读角色应显式声明不含 `edit`/`write` 的 `tools`，或写 `writes: false`。写锁同时覆盖同一台机器上的多个 Pi 进程：锁文件位于系统临时目录的 `pi-subagent-locks/`，按 PID 或 30 分钟超时清理 stale 锁。写任务排队时工具状态显示「等待写锁：同仓库写任务串行」，避免看起来卡住。不同机器之间不做协调，需要跨机器隔离时使用独立 clone 或 worktree。
 
-worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree: true` 时，子代理在临时 git worktree 中运行，主工作区不变。完成后若有改动，自动提交到 `pi-agent-*` 分支，结果返回分支名与 `git merge` 命令；无改动则直接清理。worktree 不包含未跟踪文件和 `node_modules`，依赖需要自行安装；失败或取消时未提交的改动会丢弃。非 git 目录会直接报错。
+worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree: true` 时，子代理在临时 git worktree 中运行，主工作区不变。完成后若有改动，自动提交到 `pi-agent-*` 分支，结果返回分支名与 `git merge` 命令；无改动则直接清理。仅支持 single/parallel：chain 会直接拒绝，因为每个步骤使用独立工作树，前一步改动不会进入下一步。worktree 不包含未跟踪文件和 `node_modules`，依赖需要自行安装；失败或取消时未提交的改动会丢弃，收尾失败会保留工作树路径以便人工恢复，崩溃残留需手动 `git worktree prune`。非 git 目录会直接报错。
 
 嵌套限制：子代理进程通过 `PI_SUBAGENT_DEPTH` 记录层级，主会话为 0；默认最多 2 层，可用 `PI_SUBAGENT_MAX_DEPTH` 调整（0 表示不限制）。达到上限时会在启动任何子进程前拒绝。agent frontmatter 可用 `allowed_subagents`（或 `subagent_agents`）限定它能继续派发哪些角色，未设置表示不限制；白名单只对直接子代生效，不会沿链继承。
 
@@ -329,7 +329,7 @@ agent frontmatter 字段见下一节。
 
 工具集：`tools` 是启动时传给子进程的允许列表，**不是沙箱**。省略或写 `inherit` 表示继承宿主全部工具（包括扩展工具）；`tools: none` 表示不加载任何工具，适合纯推理/分类。建议按最小权限声明：只读用 `read, grep, find, ls`；需要跑测试再加 `bash`；只有需要改文件的角色才给 `edit, write`。`bash` 仍可执行任意命令，权限边界要靠角色和任务约束。
 
-资源继承：子进程默认读取项目/全局 `AGENTS.md`、加载宿主扩展，但不加载技能。可按 agent 调整：`inheritContextFiles: false` 隔离写给主代理的项目规则，适合纯侦查/分类；`skills: inherit` 让研究型 agent 使用宿主技能；`extensions: none` 减少启动开销与工具面，但 `tools` 含 `subagent` 时会忽略（否则嵌套不可用）。
+资源继承：子进程默认读取项目/全局 `AGENTS.md`、加载宿主扩展，但不加载技能。可按 agent 调整：`inheritContextFiles: false` 隔离写给主代理的项目规则，适合纯侦查/分类；`skills: inherit` 让研究型 agent 使用宿主技能；`extensions: none` 减少启动开销与工具面，但 `tools` 含 `subagent` 时会忽略（否则嵌套不可用）；未声明 `tools` 时仍会禁用扩展，嵌套不可用。
 
 插件不内置角色，agent 完全由用户或项目定义。仓库在 `extensions/subagent/examples/agents/` 提供一组示例（scout / planner / coder / reviewer），需要手动复制到发现路径：
 

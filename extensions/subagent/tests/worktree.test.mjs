@@ -125,3 +125,54 @@ test("非 git 目录返回明确失败", async () => {
 		fs.rmSync(plain, { recursive: true, force: true });
 	}
 });
+
+test("chain 模式拒绝 worktree", async () => {
+	const repo = makeRepo();
+	try {
+		const r = await tool.execute(
+			"id",
+			{
+				chain: [{ agent: "wt-reader", task: "a" }],
+				worktree: true,
+				agentScope: "project",
+				confirmProjectAgents: true,
+			},
+			undefined,
+			undefined,
+			ctx,
+		);
+		assert.equal(r.isError, true);
+		assert.match(r.content[0].text, /worktree 模式不支持 chain/);
+	} finally {
+		fs.rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("parallel worktree 在摘要中返回分支", async () => {
+	const repo = makeRepo();
+	const restore = withScript(writeScript);
+	try {
+		const r = await tool.execute(
+			"id",
+			{
+				tasks: [
+					{ agent: "wt-writer", task: "a" },
+					{ agent: "wt-writer", task: "b" },
+				],
+				worktree: true,
+				agentScope: "project",
+				confirmProjectAgents: true,
+			},
+			undefined,
+			undefined,
+			ctx,
+		);
+		assert.notEqual(r.isError, true);
+		const branches = r.details.results.map((item) => item.worktree?.branch).filter(Boolean);
+		assert.equal(branches.length, 2);
+		for (const branch of branches) assert.match(r.content[0].text, new RegExp(branch));
+	} finally {
+		restore();
+		fs.rmSync(repo, { recursive: true, force: true });
+	}
+});
