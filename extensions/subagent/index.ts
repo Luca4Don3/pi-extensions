@@ -450,7 +450,7 @@ async function runSingleAgentUnqueued(
 	maxOutputChars = DEFAULT_MAX_OUTPUT_CHARS,
 	controls: RunControls = {},
 ): Promise<SingleResult> {
-	const { recordUsage, timeoutMs = DEFAULT_TIMEOUT_MS, sessionId } = controls;
+	const { recordUsage, sessionId } = controls;
 	const depth = readSubagentDepth();
 	const agent = agents.find((a) => a.name === agentName);
 
@@ -467,6 +467,13 @@ async function runSingleAgentUnqueued(
 			step,
 		};
 	}
+
+	// 超时优先级：调用参数 > agent frontmatter > 默认值。
+	// 这里只做上限保护；链式剩余预算可能小于配置下限，不能再抬回。
+	const timeoutMs = Math.max(
+		1,
+		Math.min(MAX_TIMEOUT_MS, Math.floor(controls.timeoutMs ?? agent.timeoutMs ?? DEFAULT_TIMEOUT_MS)),
+	);
 
 	const args: string[] = ["--mode", "json", "-p", "--no-session"];
 	// 子代理默认不加载技能；显式声明 skills: inherit 时才继承。
@@ -990,9 +997,14 @@ export default function (pi: ExtensionAPI) {
 				Math.min(16000, Math.floor(requestedMaxPreviousChars ?? DEFAULT_MAX_PREVIOUS_CHARS)),
 			);
 			const requestedTimeout = params.timeoutMs;
-			const timeoutMs = Number.isFinite(requestedTimeout)
-				? Math.max(MIN_TIMEOUT_MS, Math.min(MAX_TIMEOUT_MS, Math.floor(requestedTimeout as number)))
-				: DEFAULT_TIMEOUT_MS;
+			// 每个任务的实际超时：调用参数 > agent frontmatter > 默认值。
+			const resolveTimeout = (agentName: string): number => {
+				const configured = agents.find((item) => item.name === agentName)?.timeoutMs;
+				const requested = requestedTimeout ?? configured ?? DEFAULT_TIMEOUT_MS;
+				return Number.isFinite(requested)
+					? Math.max(MIN_TIMEOUT_MS, Math.min(MAX_TIMEOUT_MS, Math.floor(requested)))
+					: DEFAULT_TIMEOUT_MS;
+			};
 			const requestedChainTimeout = params.chainTimeoutMs;
 			const chainTimeoutMs = Number.isFinite(requestedChainTimeout)
 				? Math.max(
@@ -1269,7 +1281,7 @@ export default function (pi: ExtensionAPI) {
 						makeDetails("chain"),
 						modelConfigs[i],
 						stepOutputLimit,
-						{ recordUsage, timeoutMs: Math.min(timeoutMs, remainingMs), sessionId, exec: execAcceptance },
+						{ recordUsage, timeoutMs: Math.min(resolveTimeout(step.agent), remainingMs), sessionId, exec: execAcceptance },
 					);
 					results.push(result);
 					addUsage(spent, result.usage);
@@ -1391,7 +1403,7 @@ export default function (pi: ExtensionAPI) {
 							makeDetails("parallel"),
 							modelConfigs[index],
 							getAgentOutputLimit(t.agent),
-							{ recordUsage, timeoutMs, sessionId, exec: execAcceptance },
+							{ recordUsage, timeoutMs: resolveTimeout(t.agent), sessionId, exec: execAcceptance },
 						);
 						allResults[index] = result;
 						addUsage(spent, result.usage);
@@ -1457,7 +1469,7 @@ export default function (pi: ExtensionAPI) {
 					makeDetails("single"),
 					modelConfigs[0],
 					getAgentOutputLimit(params.agent),
-					{ recordUsage, timeoutMs, sessionId, exec: execAcceptance },
+					{ recordUsage, timeoutMs: resolveTimeout(params.agent ?? ""), sessionId, exec: execAcceptance },
 				);
 				addUsage(spent, result.usage);
 				const isError = isFailedResult(result);
@@ -1789,6 +1801,7 @@ export default function (pi: ExtensionAPI) {
 				depth: { current: readSubagentDepth(), max: resolveMaxDepth() },
 				artifacts: await collectArtifactStats(artifactRoot()),
 				issues,
+				conflicts: discovery.conflicts,
 			});
 			ctx.ui.notify(report, "info");
 		},
