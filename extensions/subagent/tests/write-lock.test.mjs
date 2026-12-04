@@ -240,3 +240,28 @@ test("stale 锁按 PID 清理", async () => {
 		}
 	}
 });
+
+test("写任务排队时发送等待提示", async () => {
+	const updates = [];
+	const run = (onUpdate) =>
+		tool.execute(
+			"id",
+			{ agent: "writer", task: "t", agentScope: "project", confirmProjectAgents: true },
+			undefined,
+			onUpdate,
+			ctx,
+		);
+	const restore = withScript(sleepScript);
+	try {
+		const first = run(undefined);
+		await new Promise((r) => setTimeout(r, 60));
+		const second = run((partial) => updates.push(partial.content?.[0]?.text ?? ""));
+		await Promise.all([first, second]);
+		assert.ok(
+			updates.some((text) => text.includes("等待写锁")),
+			`应发送等待提示，实际：${JSON.stringify(updates)}`,
+		);
+	} finally {
+		restore();
+	}
+});

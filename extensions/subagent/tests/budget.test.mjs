@@ -68,7 +68,7 @@ fs.mkdirSync(resolve(".temp"), { recursive: true });
 const dir = fs.mkdtempSync(join(resolve(".temp"), "subagent-budget-"));
 const agentsDir = join(dir, ".pi", "agents");
 fs.mkdirSync(agentsDir, { recursive: true });
-fs.writeFileSync(join(agentsDir, "cost.md"), `---\nname: cost\ndescription: cost fixture\n---\nprompt\n`);
+fs.writeFileSync(join(agentsDir, "cost.md"), `---\nname: cost\ndescription: cost fixture\ntools: read\n---\nprompt\n`);
 
 const ctx = {
 	cwd: dir,

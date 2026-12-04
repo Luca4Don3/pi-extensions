@@ -33,7 +33,7 @@ fs.mkdirSync(resolve(".temp"), { recursive: true });
 const dir = fs.mkdtempSync(join(resolve(".temp"), "subagent-schema-"));
 const agentsDir = join(dir, ".pi", "agents");
 fs.mkdirSync(agentsDir, { recursive: true });
-fs.writeFileSync(join(agentsDir, "json-out.md"), `---\nname: json-out\ndescription: schema fixture\noutput: json\n---\nprompt\n`);
+fs.writeFileSync(join(agentsDir, "json-out.md"), `---\nname: json-out\ndescription: schema fixture\ntools: read\noutput: json\n---\nprompt\n`);
 
 const ctx = {
 	cwd: dir,

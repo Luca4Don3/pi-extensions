@@ -58,14 +58,14 @@ fs.mkdirSync(resolve(".temp"), { recursive: true });
 const dir = fs.mkdtempSync(join(resolve(".temp"), "subagent-model-check-"));
 const agentsDir = join(dir, ".pi", "agents");
 fs.mkdirSync(agentsDir, { recursive: true });
-fs.writeFileSync(join(agentsDir, "scout.md"), `---\nname: scout\ndescription: plain\n---\nprompt\n`);
+fs.writeFileSync(join(agentsDir, "scout.md"), `---\nname: scout\ndescription: plain\ntools: read\n---\nprompt\n`);
 fs.writeFileSync(
 	join(agentsDir, "pinned.md"),
-	`---\nname: pinned\ndescription: pinned\nmodel: test/offline\n---\nprompt\n`,
+	`---\nname: pinned\ndescription: pinned\ntools: read\nmodel: test/offline\n---\nprompt\n`,
 );
 fs.writeFileSync(
 	join(agentsDir, "inherited.md"),
-	`---\nname: inherited\ndescription: inherit\nmodel: inherit\n---\nprompt\n`,
+	`---\nname: inherited\ndescription: inherit\ntools: read\nmodel: inherit\n---\nprompt\n`,
 );
 
 const ctx = {

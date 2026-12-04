@@ -104,19 +104,19 @@ const agentsDir = join(dir, ".pi", "agents");
 fs.mkdirSync(agentsDir, { recursive: true });
 fs.writeFileSync(
 	join(agentsDir, "verify-ok.md"),
-	`---\nname: verify-ok\ndescription: ok\nverify: node --version\n---\nprompt\n`,
+	`---\nname: verify-ok\ndescription: ok\ntools: read\nverify: node --version\n---\nprompt\n`,
 );
 fs.writeFileSync(
 	join(agentsDir, "verify-fail.md"),
-	`---\nname: verify-fail\ndescription: fail\nverify: sh -c "exit 3"\n---\nprompt\n`,
+	`---\nname: verify-fail\ndescription: fail\ntools: read\nverify: sh -c "exit 3"\n---\nprompt\n`,
 );
 fs.writeFileSync(
 	join(agentsDir, "verify-slow.md"),
-	`---\nname: verify-slow\ndescription: slow\nverify: sleep 5\nverifyTimeoutMs: 1000\n---\nprompt\n`,
+	`---\nname: verify-slow\ndescription: slow\ntools: read\nverify: sleep 5\nverifyTimeoutMs: 1000\n---\nprompt\n`,
 );
 fs.writeFileSync(
 	join(agentsDir, "no-verify.md"),
-	`---\nname: no-verify\ndescription: none\n---\nprompt\n`,
+	`---\nname: no-verify\ndescription: none\ntools: read\n---\nprompt\n`,
 );
 
 const ctx = {

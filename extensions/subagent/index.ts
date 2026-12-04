@@ -498,6 +498,17 @@ async function runSingleAgent(
 	const useWorktree = controls.worktree ?? agent?.worktree ?? false;
 	// worktree 是独立工作树，不需要仓库写锁；只读任务同样不取锁。
 	if (!agent || !inferWrites(agent) || useWorktree) return withAgent();
+	// 获取写锁前先给出状态提示；排队时 TUI 不会显示“运行中”而没有解释。
+	if (onUpdate) {
+		try {
+			onUpdate({
+				content: [{ type: "text", text: "等待写锁：同仓库写任务串行" }],
+				details: makeDetails([]),
+			});
+		} catch {
+			// 状态通知失败不影响任务。
+		}
+	}
 	return getWriteLock(cwd ?? defaultCwd).run(withAgent, signal);
 }
 

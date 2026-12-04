@@ -68,7 +68,7 @@ fs.mkdirSync(resolve(".temp"), { recursive: true });
 const dir = fs.mkdtempSync(join(resolve(".temp"), "subagent-model-scope-"));
 const agentsDir = join(dir, ".pi", "agents");
 fs.mkdirSync(agentsDir, { recursive: true });
-fs.writeFileSync(join(agentsDir, "scout.md"), `---\nname: scout\ndescription: scope fixture\n---\nprompt\n`);
+fs.writeFileSync(join(agentsDir, "scout.md"), `---\nname: scout\ndescription: scope fixture\ntools: read\n---\nprompt\n`);
 
 const ctx = {
 	cwd: dir,

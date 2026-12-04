@@ -26,7 +26,7 @@ fs.mkdirSync(resolve(".temp"), { recursive: true });
 const dir = fs.mkdtempSync(join(resolve(".temp"), "subagent-throttle-"));
 const agentsDir = join(dir, ".pi", "agents");
 fs.mkdirSync(agentsDir, { recursive: true });
-fs.writeFileSync(join(agentsDir, "stream.md"), `---\nname: stream\ndescription: stream fixture\n---\nprompt\n`);
+fs.writeFileSync(join(agentsDir, "stream.md"), `---\nname: stream\ndescription: stream fixture\ntools: read\n---\nprompt\n`);
 
 const ctx = {
 	cwd: dir,
