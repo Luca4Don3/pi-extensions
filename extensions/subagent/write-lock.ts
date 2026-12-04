@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createSharedLimiter, type SharedLimiter } from "./concurrency.js";
+import { createSharedLimiter, pruneIdleLimiters, type SharedLimiter } from "./concurrency.js";
 
 /**
  * 同一仓库内的写任务串行：只在当前进程内用 limiter，跨进程用文件锁。
@@ -145,6 +145,7 @@ export interface WriteLock {
 
 /** 获取按仓库共享的写锁：进程内 limiter + 跨进程文件锁。 */
 export function getWriteLock(cwd: string): WriteLock {
+	pruneIdleLimiters(localLocks);
 	const key = repoKey(cwd);
 	let local = localLocks.get(key);
 	if (!local) {

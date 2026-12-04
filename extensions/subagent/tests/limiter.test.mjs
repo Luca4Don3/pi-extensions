@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
-const { createSharedLimiter } = await jiti.import(new URL("../concurrency.ts", import.meta.url).pathname);
+const { createSharedLimiter, pruneIdleLimiters } = await jiti.import(new URL("../concurrency.ts", import.meta.url).pathname);
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -104,4 +104,22 @@ test("非法上限至少按 1 处理", async () => {
 		),
 	);
 	assert.equal(peak, 1);
+});
+
+test("pruneIdleLimiters 只删除空闲项", () => {
+	const map = new Map([
+		["idle", { active: 0, queued: 0 }],
+		["busy", { active: 1, queued: 0 }],
+		["queued", { active: 0, queued: 2 }],
+	]);
+	assert.equal(pruneIdleLimiters(map, 0), 1);
+	assert.equal(map.has("idle"), false);
+	assert.equal(map.has("busy"), true);
+	assert.equal(map.has("queued"), true);
+});
+
+test("阈值以下不清理", () => {
+	const map = new Map([["idle", { active: 0, queued: 0 }]]);
+	assert.equal(pruneIdleLimiters(map, 10), 0);
+	assert.equal(map.size, 1);
 });
