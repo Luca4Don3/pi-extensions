@@ -155,6 +155,19 @@ test("11. description 必须包含成本与自包含要求", () => {
 	assert.match(subagentTool.description, /self-contained/i);
 });
 
+test("11a. 提示词不写死具体角色名", () => {
+	const text = [subagentTool.promptSnippet, subagentTool.description, ...subagentTool.promptGuidelines].join("\n");
+	assert.doesNotMatch(text, /scout|planner|coder|reviewer/i, "角色应由 agent 目录定义，提示词不得预设");
+});
+
+test("11b. 无 agent 时给出创建指引", () => {
+	const empty = indexModule.formatAvailableAgents([]);
+	assert.match(empty, /未发现 agent/);
+	assert.match(empty, /agents\/\*\.md/);
+	const listed = indexModule.formatAvailableAgents([{ name: "custom", source: "user" }]);
+	assert.match(listed, /custom \(user\)/);
+});
+
 // ---- usage.ts：token 用量统计（纯函数，抽取后可独立测试）----
 
 const usageModule = await jiti.import(fileURLToPath(new URL("../usage.ts", import.meta.url)));
