@@ -60,6 +60,7 @@ export type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => vo
  * - acceptance：agent 声明的验收命令未通过
  * - budget：单次调用的成本/用量预算已耗尽
  * - schema：agent 要求 JSON 输出但解析失败
+ * - turns：超过最大 assistant 轮次
  */
 export type FailureKind =
 	| "spawn"
@@ -71,7 +72,8 @@ export type FailureKind =
 	| "runtime"
 	| "acceptance"
 	| "budget"
-	| "schema";
+	| "schema"
+	| "turns";
 
 /** Pi 1.8.0+ 的用量上报入口；旧版宿主没有 `pi.appendUsage`，不会提供回调。 */
 export type RecordUsage = (record: SubagentUsageRecord) => void;
@@ -90,6 +92,8 @@ export interface RunControls {
 	skipAcceptance?: boolean;
 	/** 是否在临时 worktree 中运行。 */
 	worktree?: boolean;
+	/** 最大 assistant 轮次；未设置表示不限制。 */
+	maxTurns?: number;
 }
 
 /**
@@ -105,6 +109,7 @@ export function isFailedResult(result: SingleResult): boolean {
 		result.stopReason === "empty" ||
 		result.stopReason === "acceptance" ||
 		result.stopReason === "budget" ||
-		result.stopReason === "schema"
+		result.stopReason === "schema" ||
+		result.stopReason === "turns"
 	);
 }

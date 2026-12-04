@@ -29,6 +29,8 @@ export interface AgentConfig {
 	output?: "json";
 	/** 同一 agent 的最大并发数；未设置表示仅受共享池限制。 */
 	maxConcurrency?: number;
+	/** 最大 assistant 轮次；超过后终止，未设置表示不限制。 */
+	maxTurns?: number;
 	/** 是否视为写任务；未声明时根据 tools 推断。 */
 	writes?: boolean;
 	/** 是否在临时 git worktree 中运行。 */
@@ -144,6 +146,8 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 		const maxConcurrencyRaw = Number(frontmatter.maxConcurrency);
 		const maxConcurrency =
 			Number.isInteger(maxConcurrencyRaw) && maxConcurrencyRaw > 0 ? maxConcurrencyRaw : undefined;
+		const maxTurnsRaw = Number(frontmatter.maxTurns);
+		const maxTurns = Number.isInteger(maxTurnsRaw) && maxTurnsRaw > 0 ? maxTurnsRaw : undefined;
 		const writesRaw = frontmatter.writes;
 		const writesValue = writesRaw === undefined ? undefined : String(writesRaw).trim().toLowerCase();
 		const writes = writesValue === "true" ? true : writesValue === "false" ? false : undefined;
@@ -168,6 +172,7 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			timeoutMs,
 			output,
 			maxConcurrency,
+			maxTurns,
 			writes,
 			worktree,
 			inheritContextFiles,

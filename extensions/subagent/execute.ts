@@ -67,6 +67,11 @@ export async function executeSubagent(
 					? Math.max(MIN_TIMEOUT_MS, Math.min(MAX_TIMEOUT_MS, Math.floor(requested)))
 					: DEFAULT_TIMEOUT_MS;
 			};
+			const resolveMaxTurns = (agentName: string): number | undefined => {
+				const configured = agents.find((item) => item.name === agentName)?.maxTurns;
+				const requested = params.maxTurns ?? configured;
+				return Number.isInteger(requested) && (requested as number) > 0 ? (requested as number) : undefined;
+			};
 			const requestedChainTimeout = params.chainTimeoutMs;
 			const chainTimeoutMs = Number.isFinite(requestedChainTimeout)
 				? Math.max(
@@ -358,7 +363,7 @@ export async function executeSubagent(
 						makeDetails("chain"),
 						modelConfigs[i],
 						stepOutputLimit,
-						{ recordUsage, timeoutMs: Math.min(resolveTimeout(step.agent), remainingMs), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree },
+						{ recordUsage, timeoutMs: Math.min(resolveTimeout(step.agent), remainingMs), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(step.agent) },
 					);
 					results.push(result);
 					addUsage(spent, result.usage);
@@ -483,7 +488,7 @@ export async function executeSubagent(
 							makeDetails("parallel"),
 							modelConfigs[index],
 							getAgentOutputLimit(t.agent),
-							{ recordUsage, timeoutMs: resolveTimeout(t.agent), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree },
+							{ recordUsage, timeoutMs: resolveTimeout(t.agent), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(t.agent) },
 						);
 						allResults[index] = result;
 						addUsage(spent, result.usage);
@@ -550,7 +555,7 @@ export async function executeSubagent(
 					makeDetails("single"),
 					modelConfigs[0],
 					getAgentOutputLimit(params.agent),
-					{ recordUsage, timeoutMs: resolveTimeout(params.agent ?? ""), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree },
+					{ recordUsage, timeoutMs: resolveTimeout(params.agent ?? ""), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(params.agent ?? "") },
 				);
 				addUsage(spent, result.usage);
 				const isError = isFailedResult(result);

@@ -98,6 +98,13 @@ export const SubagentParams = Type.Object({
 				"是否在临时 git worktree 中运行。改动会提交到新分支并在结果中返回分支名与合并命令；仅对 git 仓库有效。",
 		}),
 	),
+	maxTurns: Type.Optional(
+		Type.Number({
+			minimum: 1,
+			maximum: 10000,
+			description: "最大 assistant 轮次；超过后终止子代理。省略时使用 agent 配置，未配置则不限制。",
+		}),
+	),
 	acceptance: Type.Optional(
 		Type.Boolean({
 			description:
