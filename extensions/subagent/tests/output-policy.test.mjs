@@ -10,6 +10,7 @@ const tools = [];
 (await jiti.import(new URL("../index.ts", import.meta.url).pathname)).default({
 	registerTool: (tool) => tools.push(tool),
 	getThinkingLevel: () => "medium",
+	registerCommand: () => {},
 });
 const tool = tools[0];
 fs.mkdirSync(resolve(".temp"), { recursive: true });

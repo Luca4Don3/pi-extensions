@@ -111,6 +111,7 @@ const TASK_CTX = {model: {provider: 'test', id: 'test'}, thinkingLevel: 'medium'
 		tools.push(t);
 	},
 	getThinkingLevel: () => 'medium',
+	registerCommand: () => {},
 });
 const tool = tools[0];
 mkdirSync(join(dir, '.pi', 'agents'), {recursive: true});

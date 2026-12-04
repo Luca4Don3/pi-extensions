@@ -212,7 +212,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 ] }
 ```
 
-其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`cwd`、`model`、`thinking`。
+其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`cwd`、`model`、`thinking`。chain 的每个步骤可设置 `id`，后续步骤用 `{steps.id}` 引用该步输出，不受 `{previous}` 只能取上一步的限制。
 
 模型与思考等级：`model` 接受 `provider/id`，可带 `:thinking` 后缀，用于覆盖本次调用的模型；`thinking` 按任务指定思考等级，优先于模型后缀。两者都可以放在 single 顶层、`tasks[]` 或 `chain[]` 的每一项里。省略时继承主会话模型，思考等级按角色取保守默认（侦查 `low`，其他 `medium`），且任何取值都不得超过主会话当前等级；越界会在启动子进程前显式失败，不会等到链式执行中途才报错。
 
@@ -232,11 +232,15 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 超时与空回答：每次调用默认 30 分钟超时，可用 `timeoutMs` 覆盖（范围 1 秒到 60 分钟，所有模式共用）；chain 另有一条整链总时限，默认 60 分钟，可用 `chainTimeoutMs` 覆盖（范围 1 秒到 4 小时），每步实际超时取两者较小值。超时会依次发送 SIGTERM/SIGKILL，并以退出码 124、`stopReason: "timeout"` 判为失败。子进程正常退出但没有任何文本输出时同样判为失败（`stopReason: "empty"`），避免空回答被当成完成；只有思考块或工具调用的回答不算输出。
 
-并发与结果落盘：所有 subagent 调用共享一个进程级 FIFO 并发池，默认 4 个名额，可用 `PI_SUBAGENT_MAX_CONCURRENCY` 调整（1–16，未设置或非法值回退默认）。多个 parallel 批次同时发起时，超出名额的任务排队，不会无限拉起子进程。单条结果超过 20 KiB 时，完整输出会写入系统临时目录下的 `pi-subagent-outputs/<session-id>/`，模型只接收截断摘要与文件路径；文件上限 1 MiB，超出部分截断并标记。落盘失败不影响任务结果。扩展启动时会清理超过 7 天的旧文件并删除变空的会话目录；落盘根目录可用 `PI_SUBAGENT_ARTIFACT_DIR` 覆盖。
+并发与结果落盘：所有 subagent 调用共享一个进程级 FIFO 并发池，默认 4 个名额，可用 `PI_SUBAGENT_MAX_CONCURRENCY` 调整（1–16，未设置或非法值回退默认）。多个 parallel 批次同时发起时，超出名额的任务排队，不会无限拉起子进程。单条结果超过 20 KiB 时，完整输出会写入系统临时目录下的 `pi-subagent-outputs/<session-id>/`，模型只接收截断摘要与文件路径；成功与失败结果都会落盘，文件头部记录 `status`。文件上限 1 MiB，超出部分截断并标记。落盘失败不影响任务结果。扩展启动时会清理超过 7 天的旧文件并删除变空的会话目录；落盘根目录可用 `PI_SUBAGENT_ARTIFACT_DIR` 覆盖。
 
 嵌套限制：子代理进程通过 `PI_SUBAGENT_DEPTH` 记录层级，主会话为 0；默认最多 2 层，可用 `PI_SUBAGENT_MAX_DEPTH` 调整（0 表示不限制）。达到上限时会在启动任何子进程前拒绝。agent frontmatter 可用 `allowed_subagents`（或 `subagent_agents`）限定它能继续派发哪些角色，未设置表示不限制；白名单只对直接子代生效，不会沿链继承。
 
-失败分类：结果详情的 `failureKind` 区分 `spawn`（无法启动）、`timeout`、`aborted`、`empty`（无文本输出）、`model`（模型返回 error）、`output`（输出超限）、`runtime`（其他异常）。错误文本与并行摘要也会带上分类，便于决定重试、缩小任务还是放弃。
+失败分类：结果详情的 `failureKind` 区分 `spawn`（无法启动）、`timeout`、`aborted`、`empty`（无文本输出）、`model`（模型返回 error）、`output`（输出超限）、`runtime`（其他异常）、`acceptance`（验收命令未通过）。错误文本与并行摘要也会带上分类，便于决定重试、缩小任务还是放弃。
+
+验收命令：agent frontmatter 可声明 `verify`，子代理正常完成后在相同工作目录执行该命令（默认 5 分钟超时，可用 `verifyTimeoutMs` 调整，最大 15 分钟）。命令只来自 agent 定义，模型无法传入；项目级 agent 的 `verify` 受项目信任确认保护。非 0 退出或超时会把任务判为失败（`failureKind: "acceptance"`），错误文本附带退出码与输出尾部。
+
+诊断命令：在 TUI 中执行 `/subagent-doctor`，查看 agent 数量与来源、并发池状态、嵌套深度、落盘目录与文件统计。
 
 最终摘要、结果详情和链式上下文合并最后一条含文本的助手消息中的全部合法文本块，忽略思考及工具调用块，再按输出长度限制压缩。
 
@@ -253,6 +257,8 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | `name` / `description` | 必填，供模型选择 |
 | `tools` | 逗号分隔的工具白名单 |
 | `allowed_subagents` | 可选，逗号分隔；限定该 agent 能派发的子代理角色 |
+| `verify` | 可选；子代理成功后执行的验收命令，失败判任务失败 |
+| `verifyTimeoutMs` | 可选；验收命令超时毫秒数，默认 5 分钟，最大 15 分钟 |
 | `model` | 省略则使用宿主默认模型 |
 | `maxOutputChars` / `maxPreviousChars` | 回传主上下文的压缩上限 |
 

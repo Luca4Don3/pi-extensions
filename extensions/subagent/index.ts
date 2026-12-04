@@ -27,7 +27,16 @@ import { type ResolvedModelConfig, resolveModelConfig, THINKING_LEVELS } from ".
 import { waitForProcess } from "./process-lifecycle.js";
 import { getFinalOutput, hasTextOutput } from "./message-output.js";
 import { createSharedLimiter, mapWithConcurrencyLimit } from "./concurrency.js";
-import { cleanupArtifacts, shouldPersistOutput, writeArtifact } from "./artifact.js";
+import { artifactRoot, cleanupArtifacts, shouldPersistOutput, writeArtifact } from "./artifact.js";
+import {
+	DEFAULT_ACCEPTANCE_TIMEOUT_MS,
+	runAcceptance,
+	resolveAcceptanceTimeout,
+	type AcceptanceExec,
+	type AcceptanceResult,
+} from "./acceptance.js";
+import { renderChainTask, validateChainSteps } from "./chain.js";
+import { collectArtifactStats, formatDoctorReport } from "./doctor.js";
 import { LineBuffer, TailBuffer, MessageBuffer, ToolIdBuffer } from "./output-buffer.js";
 import { describeSpawnFailure } from "./spawn-failure.js";
 import {
@@ -176,6 +185,8 @@ interface SingleResult {
 	/** 完整输出较大时落盘的文件路径。 */
 	artifactPath?: string;
 	artifactTruncated?: boolean;
+	/** agent 声明的验收命令结果；未声明时为空。 */
+	acceptance?: AcceptanceResult;
 	step?: number;
 	maxOutputChars?: number;
 }
@@ -266,8 +277,17 @@ type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => void;
  * - model：模型返回 error 停止原因
  * - output：输出/去重超过容量
  * - runtime：其他执行异常
+ * - acceptance：agent 声明的验收命令未通过
  */
-export type FailureKind = "spawn" | "timeout" | "aborted" | "empty" | "model" | "output" | "runtime";
+export type FailureKind =
+	| "spawn"
+	| "timeout"
+	| "aborted"
+	| "empty"
+	| "model"
+	| "output"
+	| "runtime"
+	| "acceptance";
 
 /** Pi 1.8.0+ 的用量上报入口；旧版宿主没有 `pi.appendUsage`，不会提供回调。 */
 type RecordUsage = (record: SubagentUsageRecord) => void;
@@ -346,6 +366,8 @@ interface RunControls {
 	timeoutMs?: number;
 	/** 当前会话 ID，用于结果落盘目录；不可用时跳过落盘。 */
 	sessionId?: string;
+	/** 执行验收命令；由 execute 注入。 */
+	exec?: AcceptanceExec;
 }
 
 /**
@@ -358,7 +380,8 @@ function isFailedResult(result: SingleResult): boolean {
 		result.stopReason === "error" ||
 		result.stopReason === "aborted" ||
 		result.stopReason === "timeout" ||
-		result.stopReason === "empty"
+		result.stopReason === "empty" ||
+		result.stopReason === "acceptance"
 	);
 }
 
@@ -655,8 +678,32 @@ async function runSingleAgentUnqueued(
 			currentResult.failureKind = "empty";
 			currentResult.errorMessage = currentResult.errorMessage || "子代理未返回任何文本输出";
 		}
-		// 完整输出较大时落盘，模型只接收摘要与路径；落盘失败不影响返回结果。
-		if (sessionId && currentResult.exitCode === 0 && hasTextOutput(currentResult.messages)) {
+		// 验收命令只来自 agent frontmatter；模型只能选择 agent，无法传入命令。
+		const verifyCommand = agent.verify?.trim();
+		if (
+			verifyCommand &&
+			controls.exec &&
+			currentResult.exitCode === 0 &&
+			currentResult.failureKind === undefined &&
+			hasTextOutput(currentResult.messages) &&
+			!signal?.aborted
+		) {
+			const acceptance = await runAcceptance({
+				command: verifyCommand,
+				cwd: cwd ?? defaultCwd,
+				timeoutMs: resolveAcceptanceTimeout(agent, DEFAULT_ACCEPTANCE_TIMEOUT_MS),
+				signal,
+				exec: controls.exec,
+			});
+			currentResult.acceptance = acceptance;
+			if (!acceptance.passed) {
+				currentResult.failureKind = "acceptance";
+				currentResult.stopReason = "acceptance";
+				currentResult.errorMessage = `验收命令失败（${verifyCommand}，exit ${acceptance.exitCode}${acceptance.timedOut ? "，超时" : ""}）：${acceptance.output || "(无输出)"}`;
+			}
+		}
+		// 完整输出较大时落盘（成功与失败都保留），模型只接收摘要与路径。
+		if (sessionId && hasTextOutput(currentResult.messages)) {
 			const fullOutput = getFinalOutput(currentResult.messages);
 			if (shouldPersistOutput(fullOutput)) {
 				try {
@@ -667,6 +714,7 @@ async function runSingleAgentUnqueued(
 						output: fullOutput,
 						model: currentResult.model,
 						usage: currentResult.usage,
+						status: currentResult.failureKind ? `failed (${currentResult.failureKind})` : "ok",
 					});
 					currentResult.artifactPath = artifact.path;
 					currentResult.artifactTruncated = artifact.truncated;
@@ -720,6 +768,12 @@ const TaskItem = Type.Object({
 const ChainItem = Type.Object({
 	agent: Type.String({ description: "Name of the agent to invoke" }),
 	task: Type.String({ description: "Task with optional {previous} placeholder for prior output" }),
+	id: Type.Optional(
+		Type.String({
+			description:
+				"Optional unique id for this step's output; later steps can reference it as {steps.id}. Allowed: letters, digits, _, ., -.",
+		}),
+	),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
 	thinking: Type.Optional(TaskThinkingSchema),
 });
@@ -907,6 +961,8 @@ export default function (pi: ExtensionAPI) {
 			// 旧版宿主没有该方法，保持“仅展示在工具详情中”的行为。
 			const recordUsage: RecordUsage | undefined =
 				typeof pi.appendUsage === "function" ? (record) => pi.appendUsage(record) : undefined;
+			// 验收命令走宿主 exec（不经模型），以便继承超时、取消与输出上限语义。
+			const execAcceptance: AcceptanceExec = (command, args, options) => pi.exec(command, args, options);
 
 			// 嵌套深度：主会话为 0；达到上限时在启动任何子进程前拒绝。
 			const depth = readSubagentDepth();
@@ -1042,14 +1098,23 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (params.chain && params.chain.length > 0) {
+				const chainError = validateChainSteps(params.chain);
+				if (chainError) {
+					return {
+						content: [{ type: "text", text: chainError }],
+						details: makeDetails("chain")([]),
+						isError: true,
+					};
+				}
 				const results: SingleResult[] = [];
 				let previousOutput = "";
+				const stepOutputs = new Map<string, string>();
 				// 整条链共享一个总时限，避免多步累加把主代理卡住数小时。
 				const chainDeadline = Date.now() + chainTimeoutMs;
 
 				for (let i = 0; i < params.chain.length; i++) {
 					const step = params.chain[i];
-					const taskWithContext = step.task.replace(/\{previous\}/g, previousOutput);
+					const taskWithContext = renderChainTask(step.task, previousOutput, stepOutputs);
 
 					// Create update callback that includes all previous results
 					const chainUpdate: OnUpdateCallback | undefined = onUpdate
@@ -1092,7 +1157,7 @@ export default function (pi: ExtensionAPI) {
 						makeDetails("chain"),
 						modelConfigs[i],
 						stepOutputLimit,
-						{ recordUsage, timeoutMs: Math.min(timeoutMs, remainingMs), sessionId },
+						{ recordUsage, timeoutMs: Math.min(timeoutMs, remainingMs), sessionId, exec: execAcceptance },
 					);
 					results.push(result);
 
@@ -1104,13 +1169,25 @@ export default function (pi: ExtensionAPI) {
 						const kind = result.failureKind || result.stopReason || "error";
 						return {
 							content: [
-								{ type: "text", text: `Chain stopped at step ${i + 1} (${step.agent}, ${kind}): ${compactErrorMsg}` },
+								{
+									type: "text",
+									text: withArtifactNote(
+										`Chain stopped at step ${i + 1} (${step.agent}, ${kind}): ${compactErrorMsg}`,
+										result,
+									),
+								},
 							],
 							details: makeDetails("chain")(results),
 							isError: true,
 						};
 					}
 					previousOutput = compactText(getFinalOutput(result.messages), getAgentPreviousLimit(step.agent), "previous step output");
+					if (step.id) {
+						stepOutputs.set(
+							step.id.trim(),
+							compactText(getFinalOutput(result.messages), getAgentPreviousLimit(step.agent), "step output"),
+						);
+					}
 				}
 				const lastResult = results[results.length - 1];
 				const finalOutput = compactText(getFinalOutput(lastResult.messages), getResultOutputLimit(lastResult), "subagent output");
@@ -1183,7 +1260,7 @@ export default function (pi: ExtensionAPI) {
 							makeDetails("parallel"),
 							modelConfigs[index],
 							getAgentOutputLimit(t.agent),
-							{ recordUsage, timeoutMs, sessionId },
+							{ recordUsage, timeoutMs, sessionId, exec: execAcceptance },
 						);
 						allResults[index] = result;
 						emitParallelUpdate();
@@ -1240,7 +1317,7 @@ export default function (pi: ExtensionAPI) {
 					makeDetails("single"),
 					modelConfigs[0],
 					getAgentOutputLimit(params.agent),
-					{ recordUsage, timeoutMs, sessionId },
+					{ recordUsage, timeoutMs, sessionId, exec: execAcceptance },
 				);
 				const isError = isFailedResult(result);
 				if (isError) {
@@ -1249,7 +1326,7 @@ export default function (pi: ExtensionAPI) {
 					const compactErrorMsg = compactText(errorMsg, getResultOutputLimit(result), "error output");
 					const kind = result.failureKind || result.stopReason || "failed";
 					return {
-						content: [{ type: "text", text: `Agent ${kind}: ${compactErrorMsg}` }],
+						content: [{ type: "text", text: withArtifactNote(`Agent ${kind}: ${compactErrorMsg}`, result) }],
 						details: makeDetails("single")([result]),
 						isError: true,
 					};
@@ -1539,6 +1616,27 @@ export default function (pi: ExtensionAPI) {
 
 			const text = result.content[0];
 			return new Text(text?.type === "text" ? text.text : "(无输出)", 0, 0);
+		},
+	});
+
+	pi.registerCommand("subagent-doctor", {
+		description: "检查 subagent 的 agent、并发、嵌套与结果落盘配置",
+		handler: async (_args, ctx) => {
+			const discovery = discoverAgents(ctx.cwd, "both");
+			const report = formatDoctorReport({
+				cwd: ctx.cwd,
+				agents: discovery.agents,
+				projectAgentsDir: discovery.projectAgentsDir,
+				maxConcurrency: {
+					raw: process.env[MAX_CONCURRENCY_ENV],
+					effective: resolveSharedConcurrency(),
+					active: sharedLimiter.active,
+					queued: sharedLimiter.queued,
+				},
+				depth: { current: readSubagentDepth(), max: resolveMaxDepth() },
+				artifacts: await collectArtifactStats(artifactRoot()),
+			});
+			ctx.ui.notify(report, "info");
 		},
 	});
 }

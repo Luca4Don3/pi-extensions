@@ -17,6 +17,10 @@ export interface AgentConfig {
 	maxPreviousChars?: number;
 	/** 子代理可继续派发的 agent 白名单；未设置时不限制。 */
 	allowedSubagents?: string[];
+	/** 完成后要执行的验收命令；只来自 agent 定义，模型无法传入。 */
+	verify?: string;
+	/** 验收命令超时；未设置时使用默认值。 */
+	verifyTimeoutMs?: number;
 	systemPrompt: string;
 	source: "user" | "project";
 	filePath: string;
@@ -72,6 +76,9 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			?.split(",")
 			.map((name: string) => name.trim())
 			.filter(Boolean);
+		const verifyRaw = frontmatter.verify;
+		const verify = typeof verifyRaw === "string" && verifyRaw.trim() ? verifyRaw.trim() : undefined;
+		const verifyTimeoutMs = Number(frontmatter.verifyTimeoutMs);
 
 		agents.push({
 			name: frontmatter.name,
@@ -82,6 +89,9 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			maxPreviousChars: Number.isFinite(maxPreviousChars) && maxPreviousChars > 0 ? maxPreviousChars : undefined,
 			allowedSubagents:
 				allowedSubagents && allowedSubagents.length > 0 ? allowedSubagents : undefined,
+			verify,
+			verifyTimeoutMs:
+				Number.isFinite(verifyTimeoutMs) && verifyTimeoutMs >= 1000 ? verifyTimeoutMs : undefined,
 			systemPrompt: body,
 			source,
 			filePath,

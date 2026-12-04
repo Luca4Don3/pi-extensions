@@ -1,0 +1,84 @@
+/**
+ * 诊断命令（doctor.ts）离线测试。
+ */
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { createJiti } from "jiti";
+
+const jiti = createJiti(import.meta.url);
+const { formatDoctorReport, collectArtifactStats } = await jiti.import(
+	new URL("../doctor.ts", import.meta.url).pathname,
+);
+
+const agents = [
+	{ name: "scout", description: "scan", source: "user", filePath: "/x", systemPrompt: "" },
+	{
+		name: "worker",
+		description: "work",
+		source: "project",
+		filePath: "/y",
+		systemPrompt: "",
+		tools: ["read", "bash"],
+		verify: "npm test",
+		verifyTimeoutMs: 120000,
+		allowedSubagents: ["scout"],
+	},
+];
+
+test("报告包含并发、嵌套、落盘与 agent 配置", () => {
+	const report = formatDoctorReport({
+		cwd: "/repo",
+		agents,
+		projectAgentsDir: "/repo/.pi/agents",
+		maxConcurrency: { raw: "8", effective: 8, active: 1, queued: 2 },
+		depth: { current: 1, max: 2 },
+		artifacts: { root: "/tmp/pi-subagent-outputs", sessions: 2, files: 5, bytes: 2048 },
+	});
+	assert.match(report, /工作目录: \/repo/);
+	assert.match(report, /项目 agent 目录: \/repo\/\.pi\/agents/);
+	assert.match(report, /并发: 8（env=8），运行 1，排队 2/);
+	assert.match(report, /嵌套: 当前 1，最大 2/);
+	assert.match(report, /结果落盘: \/tmp\/pi-subagent-outputs（2 个会话，5 个文件，2\.0 KiB）/);
+	assert.match(report, /scout \(user\)/);
+	assert.match(report, /worker \(project\)/);
+	assert.match(report, /verify="npm test"/);
+	assert.match(report, /verifyTimeoutMs=120000/);
+	assert.match(report, /allowed=scout/);
+});
+
+test("未设置并发环境变量时显示默认说明", () => {
+	const report = formatDoctorReport({
+		cwd: "/repo",
+		agents: [],
+		projectAgentsDir: null,
+		maxConcurrency: { raw: undefined, effective: 4, active: 0, queued: 0 },
+		depth: { current: 0, max: 0 },
+		artifacts: { root: "/tmp/x", sessions: 0, files: 0, bytes: 0 },
+	});
+	assert.match(report, /并发: 4（env 未设置）/);
+	assert.match(report, /最大 不限（0）/);
+	assert.match(report, /没有发现 agent 定义/);
+});
+
+test("collectArtifactStats 统计会话、文件与字节", async () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagent-doctor-"));
+	try {
+		fs.mkdirSync(path.join(root, "s1"));
+		fs.writeFileSync(path.join(root, "s1", "a.md"), "12345");
+		fs.mkdirSync(path.join(root, "s2"));
+		fs.writeFileSync(path.join(root, "s2", "b.md"), "123");
+		const stats = await collectArtifactStats(root);
+		assert.deepEqual(stats, { root, sessions: 2, files: 2, bytes: 8 });
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("collectArtifactStats 对不存在的目录返回零值", async () => {
+	const root = path.join(os.tmpdir(), `pi-subagent-doctor-missing-${Date.now()}`);
+	assert.deepEqual(await collectArtifactStats(root), { root, sessions: 0, files: 0, bytes: 0 });
+});
