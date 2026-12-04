@@ -27,7 +27,7 @@ async function git(cwd: string, args: string[]): Promise<string> {
 }
 
 /** 在当前 git 仓库上创建 detached worktree。 */
-export async function createWorktree(cwd: string, label: string): Promise<WorktreeInfo> {
+export async function createWorktree(cwd: string): Promise<WorktreeInfo> {
 	let repo: string;
 	try {
 		repo = await git(cwd, ["rev-parse", "--show-toplevel"]);

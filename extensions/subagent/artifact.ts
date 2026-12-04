@@ -114,6 +114,12 @@ export interface AuditRecord {
 
 /** 审计文件阈值：超过后轮转为 runs.1.jsonl。 */
 export const AUDIT_MAX_BYTES = 1024 * 1024;
+/** 审计开关：设为 off 时不写 runs.jsonl。 */
+export const AUDIT_ENV = "PI_SUBAGENT_AUDIT";
+
+export function auditEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+	return env[AUDIT_ENV]?.trim().toLowerCase() !== "off";
+}
 
 let auditQueue: Promise<void> = Promise.resolve();
 
@@ -126,6 +132,7 @@ export async function appendAudit(
 	record: AuditRecord,
 	options: { maxBytes?: number } = {},
 ): Promise<void> {
+	if (!auditEnabled()) return;
 	const write = async () => {
 		const dir = artifactDirectory(sessionId);
 		await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });

@@ -17,8 +17,10 @@ const {
 	ARTIFACT_THRESHOLD_BYTES,
 	DEFAULT_ARTIFACT_MAX_AGE_DAYS,
 	MAX_ARTIFACT_BYTES,
+	AUDIT_ENV,
 	appendAudit,
 	artifactDirectory,
+	auditEnabled,
 	artifactMaxAgeMs,
 	cleanupArtifacts,
 	formatArtifact,
@@ -155,6 +157,22 @@ test("审计文件超过阈值时轮转", async () => {
 		assert.equal(fs.readFileSync(path.join(dir, "runs.jsonl"), "utf8").trim().split("\n").length, 1);
 		assert.equal(fs.readFileSync(path.join(dir, "runs.1.jsonl"), "utf8").trim().split("\n").length, 1);
 	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("审计开关可关闭 runs.jsonl", async () => {
+	const sessionId = "test-session-audit-off";
+	const dir = artifactDirectory(sessionId);
+	const record = { agent: "a", task: "t", exitCode: 0, tokens: 1, costUsd: 0, durationMs: 1 };
+	try {
+		assert.equal(auditEnabled({}), true);
+		assert.equal(auditEnabled({ [AUDIT_ENV]: "off" }), false);
+		process.env[AUDIT_ENV] = "off";
+		await appendAudit(sessionId, record);
+		assert.equal(fs.existsSync(path.join(dir, "runs.jsonl")), false);
+	} finally {
+		delete process.env[AUDIT_ENV];
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
 });

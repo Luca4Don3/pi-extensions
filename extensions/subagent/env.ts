@@ -1,5 +1,3 @@
-import type { AgentConfig } from "./agents.js";
-
 /** 嵌套深度与白名单环境变量。 */
 export const DEPTH_ENV = "PI_SUBAGENT_DEPTH";
 export const MAX_DEPTH_ENV = "PI_SUBAGENT_MAX_DEPTH";
