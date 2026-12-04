@@ -238,7 +238,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 进度更新：每个子代理的流式进度最多 10 次/秒；首次立即发送，中间更新合并，完成、失败或取消时强制刷新最终状态，避免快速事件流放大 TUI 重渲染。
 
-并行写入：只读任务可以并行；写任务（`writes: true`，或 `tools` 含 `edit`/`write`，或未声明 `tools`）在同一仓库内串行，避免互相覆盖、git 索引锁与测试干扰。仓库键向上查找最近的 `.git`，子目录共用同一把锁；只读角色应显式声明不含 `edit`/`write` 的 `tools`，或写 `writes: false`。写锁只覆盖当前 Pi 进程：同时运行多个 Pi 进程写同一仓库时互不感知，仍可能冲突；需要跨进程隔离时使用独立 clone 或 worktree，或避免多进程并行写。
+并行写入：只读任务可以并行；写任务（`writes: true`，或 `tools` 含 `edit`/`write`，或未声明 `tools`）在同一仓库内串行，避免互相覆盖、git 索引锁与测试干扰。仓库键向上查找最近的 `.git`，子目录共用同一把锁；只读角色应显式声明不含 `edit`/`write` 的 `tools`，或写 `writes: false`。写锁同时覆盖同一台机器上的多个 Pi 进程：锁文件位于系统临时目录的 `pi-subagent-locks/`，按 PID 或 30 分钟超时清理 stale 锁。不同机器之间不做协调，需要跨机器隔离时使用独立 clone 或 worktree。
 
 嵌套限制：子代理进程通过 `PI_SUBAGENT_DEPTH` 记录层级，主会话为 0；默认最多 2 层，可用 `PI_SUBAGENT_MAX_DEPTH` 调整（0 表示不限制）。达到上限时会在启动任何子进程前拒绝。agent frontmatter 可用 `allowed_subagents`（或 `subagent_agents`）限定它能继续派发哪些角色，未设置表示不限制；白名单只对直接子代生效，不会沿链继承。
 

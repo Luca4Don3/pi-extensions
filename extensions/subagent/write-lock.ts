@@ -1,13 +1,18 @@
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { createSharedLimiter, type SharedLimiter } from "./concurrency.js";
 
 /**
- * 同一仓库内的写任务串行：只读任务继续并行，写任务排队。
- * repoKey 向上查找最近的 .git，保证仓库子目录共用同一把锁。
+ * 同一仓库内的写任务串行：只在当前进程内用 limiter，跨进程用文件锁。
+ * 锁文件放在系统临时目录，避免污染工作区；stale 锁按 PID 或 30 分钟超时清理。
  */
 
-const locks = new Map<string, SharedLimiter>();
+const localLocks = new Map<string, SharedLimiter>();
+const LOCK_ROOT = path.join(os.tmpdir(), "pi-subagent-locks");
+const LOCK_STALE_MS = 30 * 60 * 1000;
+const LOCK_POLL_MS = 100;
 
 function findRepoRoot(start: string): string {
 	const resolved = path.resolve(start);
@@ -30,15 +35,134 @@ export function repoKey(cwd: string): string {
 	}
 }
 
-/** 获取按仓库共享的写锁（容量 1）。 */
-export function getWriteLock(cwd: string): SharedLimiter {
-	const key = repoKey(cwd);
-	let lock = locks.get(key);
-	if (!lock) {
-		lock = createSharedLimiter(1);
-		locks.set(key, lock);
+/** 仓库键对应的锁文件路径（系统临时目录）。 */
+export function lockFilePath(cwd: string): string {
+	const hash = createHash("sha1").update(repoKey(cwd)).digest("hex");
+	return path.join(LOCK_ROOT, `${hash}.lock`);
+}
+
+interface LockFileInfo {
+	pid: number;
+	host: string;
+	token: string;
+	createdAt: number;
+}
+
+async function readLockFile(file: string): Promise<LockFileInfo | undefined> {
+	try {
+		const parsed = JSON.parse(await fs.promises.readFile(file, "utf8"));
+		if (typeof parsed?.pid === "number" && typeof parsed?.token === "string") return parsed;
+	} catch {
+		// 忽略损坏或不存在。
 	}
-	return lock;
+	return undefined;
+}
+
+function processAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
+async function removeIfStale(file: string): Promise<void> {
+	const info = await readLockFile(file);
+	if (!info) {
+		try {
+			const stat = await fs.promises.stat(file);
+			if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) await fs.promises.unlink(file);
+		} catch {
+			// 并发清理时忽略。
+		}
+		return;
+	}
+	const stale =
+		(info.host === os.hostname() && !processAlive(info.pid)) || Date.now() - info.createdAt > LOCK_STALE_MS;
+	if (stale) {
+		try {
+			await fs.promises.unlink(file);
+		} catch {
+			// 已被其他进程清理。
+		}
+	}
+}
+
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) {
+			reject(new Error("Subagent was aborted"));
+			return;
+		}
+		const timer = setTimeout(() => {
+			cleanup();
+			resolve();
+		}, ms);
+		const onAbort = () => {
+			clearTimeout(timer);
+			cleanup();
+			reject(new Error("Subagent was aborted"));
+		};
+		const cleanup = () => signal?.removeEventListener("abort", onAbort);
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
+async function acquireFileLock(cwd: string, signal?: AbortSignal): Promise<() => Promise<void>> {
+	await fs.promises.mkdir(LOCK_ROOT, { recursive: true, mode: 0o700 });
+	const file = lockFilePath(cwd);
+	const token = randomUUID();
+	const payload = JSON.stringify({
+		pid: process.pid,
+		host: os.hostname(),
+		token,
+		createdAt: Date.now(),
+	});
+	while (true) {
+		if (signal?.aborted) throw new Error("Subagent was aborted");
+		try {
+			await fs.promises.writeFile(file, payload, { flag: "wx", mode: 0o600 });
+			return async () => {
+				try {
+					const info = await readLockFile(file);
+					if (info?.token === token) await fs.promises.unlink(file);
+				} catch {
+					// 释放失败留给 stale 清理。
+				}
+			};
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			await removeIfStale(file);
+			await wait(LOCK_POLL_MS, signal);
+		}
+	}
+}
+
+export interface WriteLock {
+	run<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T>;
+}
+
+/** 获取按仓库共享的写锁：进程内 limiter + 跨进程文件锁。 */
+export function getWriteLock(cwd: string): WriteLock {
+	const key = repoKey(cwd);
+	let local = localLocks.get(key);
+	if (!local) {
+		local = createSharedLimiter(1);
+		localLocks.set(key, local);
+	}
+	return {
+		run(fn, signal) {
+			return local.run(async () => {
+				const release = await acquireFileLock(cwd, signal);
+				try {
+					return await fn();
+				} finally {
+					await release();
+				}
+			}, signal);
+		},
+	};
 }
 
 export interface WritesPolicyAgent {
