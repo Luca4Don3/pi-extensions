@@ -75,8 +75,14 @@ after(() => {
 	fs.rmSync(dir, { recursive: true, force: true });
 	fs.rmSync(join(tmpdir(), "pi-subagent-outputs", "test-session-write-lock"), { recursive: true, force: true });
 });
-const invoke = (agent) =>
-	tool.execute("id", { agent, task: "t", agentScope: "project", confirmProjectAgents: true }, undefined, undefined, ctx);
+const invoke = (agent, cwd) =>
+	tool.execute(
+		"id",
+		{ agent, task: "t", ...(cwd ? { cwd } : {}), agentScope: "project", confirmProjectAgents: true },
+		undefined,
+		undefined,
+		ctx,
+	);
 const sleepScript =
 	'setTimeout(()=>{console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:"ok"}],usage:{input:1},stopReason:"stop"}}));process.exit(0);},300);';
 
@@ -113,5 +119,42 @@ test("writes:false 可强制只读并行", async () => {
 		assert.ok(elapsed < 550, `强制只读应并行，实际 ${elapsed}ms`);
 	} finally {
 		restore();
+	}
+});
+
+test("不同仓库的写任务并行", async () => {
+	const a = fs.mkdtempSync(join(resolve(".temp"), "subagent-repo-a-"));
+	const b = fs.mkdtempSync(join(resolve(".temp"), "subagent-repo-b-"));
+	fs.mkdirSync(join(a, ".git"));
+	fs.mkdirSync(join(b, ".git"));
+	const restore = withScript(sleepScript);
+	try {
+		const started = Date.now();
+		await Promise.all([invoke("writer", a), invoke("writer", b)]);
+		const elapsed = Date.now() - started;
+		assert.ok(elapsed < 550, `不同仓库应并行，实际 ${elapsed}ms`);
+	} finally {
+		restore();
+		fs.rmSync(a, { recursive: true, force: true });
+		fs.rmSync(b, { recursive: true, force: true });
+	}
+});
+
+test("同一仓库不同子目录仍串行", async () => {
+	const root = fs.mkdtempSync(join(resolve(".temp"), "subagent-repo-sub-"));
+	fs.mkdirSync(join(root, ".git"));
+	const one = join(root, "one");
+	const two = join(root, "two");
+	fs.mkdirSync(one);
+	fs.mkdirSync(two);
+	const restore = withScript(sleepScript);
+	try {
+		const started = Date.now();
+		await Promise.all([invoke("writer", one), invoke("writer", two)]);
+		const elapsed = Date.now() - started;
+		assert.ok(elapsed >= 550, `同仓库子目录应串行，实际 ${elapsed}ms`);
+	} finally {
+		restore();
+		fs.rmSync(root, { recursive: true, force: true });
 	}
 });
