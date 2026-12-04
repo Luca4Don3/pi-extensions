@@ -3,15 +3,18 @@
  */
 
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import os, { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import test, { after } from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
 const indexModule = await jiti.import(new URL("../index.ts", import.meta.url).pathname);
 const writeLock = await jiti.import(new URL("../write-lock.ts", import.meta.url).pathname);
+const { getWriteLock, lockFilePath } = writeLock;
+const writeLockPath = new URL("../write-lock.ts", import.meta.url).pathname;
 
 test("inferWrites 规则", () => {
 	assert.equal(writeLock.inferWrites({ writes: true, tools: ["read"] }), true);
@@ -156,5 +159,84 @@ test("同一仓库不同子目录仍串行", async () => {
 	} finally {
 		restore();
 		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("跨进程写锁串行", async () => {
+	const repo = fs.mkdtempSync(join(resolve(".temp"), "subagent-xproc-repo-"));
+	const out = fs.mkdtempSync(join(resolve(".temp"), "subagent-xproc-out-"));
+	fs.mkdirSync(join(repo, ".git"));
+	const worker = join(repo, "lock-worker.mjs");
+	fs.writeFileSync(
+		worker,
+		[
+			'import { createJiti } from "jiti";',
+			'import fs from "node:fs";',
+			'import { join } from "node:path";',
+			'const jiti = createJiti(import.meta.url);',
+			'const { getWriteLock } = await jiti.import(process.argv[2]);',
+			'const [repo, out, id] = process.argv.slice(3);',
+			'const lock = getWriteLock(repo);',
+			'await lock.run(async () => {',
+			'  fs.writeFileSync(join(out, `start-${id}`), String(Date.now()));',
+			'  await new Promise((r) => setTimeout(r, 250));',
+			'  fs.writeFileSync(join(out, `end-${id}`), String(Date.now()));',
+			'});',
+		].join("\n"),
+	);
+	const run = (id) =>
+		new Promise((resolveChild, rejectChild) => {
+			const child = spawn(process.execPath, [worker, writeLockPath, repo, out, id], {
+				cwd: dir,
+				stdio: ["ignore", "ignore", "pipe"],
+			});
+			let stderr = "";
+			child.stderr.on("data", (data) => (stderr += data));
+			child.on("close", (code) => (code === 0 ? resolveChild() : rejectChild(new Error(stderr || `exit ${code}`))));
+		});
+	try {
+		await Promise.all([run("1"), run("2")]);
+		const events = ["1", "2"]
+			.map((id) => ({
+				id,
+				start: Number(fs.readFileSync(join(out, `start-${id}`), "utf8")),
+				end: Number(fs.readFileSync(join(out, `end-${id}`), "utf8")),
+			}))
+			.sort((a, b) => a.start - b.start);
+		assert.ok(
+			events[1].start >= events[0].end - 100,
+			`跨进程写锁未串行：${JSON.stringify(events)}`,
+		);
+	} finally {
+		fs.rmSync(repo, { recursive: true, force: true });
+		fs.rmSync(out, { recursive: true, force: true });
+		try {
+			fs.unlinkSync(lockFilePath(repo));
+		} catch {
+			// 已释放。
+		}
+	}
+});
+
+test("stale 锁按 PID 清理", async () => {
+	const repo = fs.mkdtempSync(join(resolve(".temp"), "subagent-stale-repo-"));
+	const file = lockFilePath(repo);
+	fs.mkdirSync(dirname(file), { recursive: true });
+	fs.writeFileSync(
+		file,
+		JSON.stringify({ pid: 999999, host: os.hostname(), token: "stale", createdAt: Date.now() }),
+	);
+	try {
+		const started = Date.now();
+		const result = await getWriteLock(repo).run(async () => "ok");
+		assert.equal(result, "ok");
+		assert.ok(Date.now() - started < 2000, "stale 锁应尽快清理");
+	} finally {
+		fs.rmSync(repo, { recursive: true, force: true });
+		try {
+			fs.unlinkSync(file);
+		} catch {
+			// 已释放。
+		}
 	}
 });
