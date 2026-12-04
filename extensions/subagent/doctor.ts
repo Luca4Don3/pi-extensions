@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentConfig } from "./agents.js";
+import type { AgentLintIssue } from "./lint.js";
 
 export interface DoctorArtifactStats {
 	root: string;
@@ -16,6 +17,8 @@ export interface DoctorInput {
 	maxConcurrency: { raw: string | undefined; effective: number; active: number; queued: number };
 	depth: { current: number; max: number };
 	artifacts: DoctorArtifactStats;
+	/** 静态检查发现的问题。 */
+	issues?: AgentLintIssue[];
 }
 
 function formatBytes(bytes: number): string {
@@ -96,5 +99,9 @@ export function formatDoctorReport(input: DoctorInput): string {
 	}
 	lines.push("", "Agents:");
 	for (const agent of input.agents) lines.push(formatAgent(agent));
+	if (input.issues?.length) {
+		lines.push("", "配置问题:");
+		for (const issue of input.issues) lines.push(`- ${issue.agent}: ${issue.message}`);
+	}
 	return lines.join("\n");
 }

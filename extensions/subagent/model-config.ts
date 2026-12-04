@@ -29,7 +29,10 @@ export function resolveModelConfig(
 		throw new Error("单次覆盖的模型不能为空。");
 	}
 
-	const model = overrideModel ?? (parent.model ? `${parent.model.provider}/${parent.model.id}` : undefined);
+	// `inherit` 显式继承父会话模型，便于 agent 定义在不锁定具体模型时声明意图。
+	const parentModel = parent.model ? `${parent.model.provider}/${parent.model.id}` : undefined;
+	const inheritParent = overrideModel?.toLowerCase() === "inherit";
+	const model = inheritParent ? parentModel : (overrideModel ?? parentModel);
 	if (!model) {
 		throw new Error("主会话没有可继承的模型，请先选择模型或明确指定本次调用的模型。");
 	}
