@@ -40,7 +40,8 @@ pi 工具调用
 | `lint.ts` | agent 静态检查 |
 | `model-check.ts` | 模型存在性/歧义校验 |
 | `model-scope.ts` | 模型作用域 |
-| `agents.ts` | agent 发现与 frontmatter 解析 |
+| `agents.ts` | agent 发现（builtin → user → project）与 frontmatter 解析 |
+| `agents/` | 内置角色定义 |
 | `model-config.ts` | 模型与思考等级解析 |
 | `concurrency.ts` | limiter 基础与空闲清理 |
 | `output-buffer.ts` | 输出缓冲与去重 |
@@ -53,7 +54,7 @@ pi 工具调用
 
 **模型可控**：`agent`、`task`、`tasks`、`chain`、`agentScope`、`model`、`thinking`、`timeoutMs`、`chainTimeoutMs`、`worktree`、`acceptance`、`maxOutputChars`、`maxPreviousChars`、`cwd`、`confirmProjectAgents`。
 
-**只能由宿主或 agent 文件决定**：
+**只能由宿主或 agent 文件决定**（内置角色可被同名 user/project 覆盖）：
 
 - `verify`、`verifyTimeoutMs`：验收命令（项目 agent 受信任确认保护）
 - `writes`、`worktree`、`maxConcurrency`、`tools`、`unsetEnv`、`inheritContextFiles`、`skills`、`extensions`、`output`、`allowed_subagents`
@@ -72,7 +73,7 @@ pi 工具调用
 
 ## 任务生命周期
 
-1. 发现 agent（user / project），校验名称与定义
+1. 发现 agent（builtin → user → project，后者覆盖前者），校验名称与定义
 2. 解析模型、思考等级、超时（调用参数 > agent > 默认）
 3. 校验模型作用域、模型存在性、预算
 4. 获取写锁，或创建 worktree

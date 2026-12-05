@@ -22,6 +22,8 @@ function agentMarkdown(name, extraFrontmatter = "") {
 	return `---\nname: ${name}\ndescription: ${name} desc\ntools: read, grep\nmaxOutputChars: 1234\n${extraFrontmatter}---\n\n你是一个测试 agent。\n`;
 }
 
+const projectOnly = (result) => result.agents.filter((agent) => agent.source === "project");
+
 function makeProject(files) {
 	const root = mkdtempSync(join(tmpdir(), "pi-subagent-test-"));
 	const dir = join(root, ".pi", "agents");
@@ -37,10 +39,10 @@ test("1. project scope 解析 frontmatter 各字段", () => {
 	});
 	const result = discoverAgents(root, "project");
 	assert.deepEqual(
-		result.agents.map((agent) => agent.name).sort(),
+		projectOnly(result).map((agent) => agent.name).sort(),
 		["alpha", "beta"],
 	);
-	const beta = result.agents.find((agent) => agent.name === "beta");
+	const beta = projectOnly(result).find((agent) => agent.name === "beta");
 	assert.equal(beta.model, "test/model");
 	assert.deepEqual(beta.tools, ["read", "grep"]);
 	assert.equal(beta.maxOutputChars, 1234);
@@ -55,7 +57,7 @@ test("2. 缺少 name 或 description 的文件被跳过", () => {
 	});
 	const result = discoverAgents(root, "project");
 	assert.deepEqual(
-		result.agents.map((agent) => agent.name),
+		projectOnly(result).map((agent) => agent.name),
 		["ok"],
 	);
 });
@@ -68,7 +70,7 @@ test("3. 非 md 文件被忽略", () => {
 	writeFileSync(join(dir, "a.md"), agentMarkdown("a"), "utf8");
 	const result = discoverAgents(root, "project");
 	assert.deepEqual(
-		result.agents.map((agent) => agent.name),
+		projectOnly(result).map((agent) => agent.name),
 		["a"],
 	);
 });
@@ -79,7 +81,7 @@ test("4. 从深层目录向上查找 .pi/agents", () => {
 	mkdirSync(nested, { recursive: true });
 	const result = discoverAgents(nested, "project");
 	assert.deepEqual(
-		result.agents.map((agent) => agent.name),
+		projectOnly(result).map((agent) => agent.name),
 		["up"],
 	);
 	assert.equal(result.projectAgentsDir, join(root, ".pi", "agents"));
@@ -97,8 +99,24 @@ test("5. scope=user 时不返回 project agents", () => {
 test("6. 没有 agents 目录时返回空列表且不抛错", () => {
 	const root = mkdtempSync(join(tmpdir(), "pi-subagent-test-"));
 	const result = discoverAgents(root, "project");
-	assert.deepEqual(result.agents, []);
+	assert.deepEqual(projectOnly(result), []);
 	assert.equal(result.projectAgentsDir, null);
+	assert.ok(result.agents.length > 0);
+	assert.equal(result.agents.every((agent) => agent.source === "builtin"), true);
+});
+
+test("6b. 内置角色始终存在且工具链可用", () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-subagent-test-"));
+	const result = discoverAgents(root, "project");
+	const builtin = result.agents.filter((agent) => agent.source === "builtin");
+	assert.deepEqual(
+		builtin.map((agent) => agent.name).sort(),
+		["oracle", "planner", "researcher", "reviewer", "scout", "worker"],
+	);
+	const worker = builtin.find((agent) => agent.name === "worker");
+	assert.ok(worker.tools?.includes("edit"));
+	assert.ok(worker.tools?.includes("subagent"));
+	assert.deepEqual(worker.allowedSubagents, ["scout", "reviewer"]);
 });
 
 test("7. formatAgentList 的列表与剩余计数", () => {

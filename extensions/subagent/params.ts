@@ -31,7 +31,7 @@ const ChainItem = Type.Object({
 });
 
 const AgentScopeSchema = StringEnum(["user", "project", "both"] as const, {
-	description: 'Which agent directories to use. Default: "user". Use "both" to include project-local agents.',
+	description: 'Which agent directories to use. Builtin agents always load; "user" and "project" add those directories. Default: "user".',
 	default: "user",
 });
 
