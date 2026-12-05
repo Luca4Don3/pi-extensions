@@ -50,7 +50,8 @@ pi-extensions/
 │   │   ├── spawn-failure.ts      # 启动失败诊断
 │   │   ├── usage.ts              # 用量统计
 │   │   ├── message-output.ts     # 结果提取
-│   │   ├── examples/agents/      # 示例 agent 定义
+│   │   ├── agents/               # 内置角色定义
+│   │   ├── examples/agents/      # 可复制的自定义示例
 │   │   └── tests/                # 离线测试
 │   ├── chinese-prompt/
 │   │   ├── index.ts
@@ -340,14 +341,20 @@ agent frontmatter 字段见下一节。
 
 资源继承：子进程默认读取项目/全局 `AGENTS.md`、加载宿主扩展，但不加载技能。可按 agent 调整：`inheritContextFiles: false` 隔离写给主代理的项目规则，适合纯侦查/分类；`skills: inherit` 让研究型 agent 使用宿主技能；`extensions: none` 减少启动开销与工具面，但 `tools` 含 `subagent` 时会忽略（否则嵌套不可用）；未声明 `tools` 时仍会禁用扩展，嵌套不可用。
 
-插件不内置角色，agent 完全由用户或项目定义。仓库在 `extensions/subagent/examples/agents/` 提供一组示例（scout / planner / coder / reviewer），需要手动复制到发现路径：
+插件内置一组最小角色，作为最低优先级默认值；用户或项目同名定义会覆盖它们。内置定义位于 `extensions/subagent/agents/`，安装后即可使用，无需复制。
 
-```bash
-mkdir -p ~/.pi/agent/agents
-cp extensions/subagent/examples/agents/*.md ~/.pi/agent/agents/
-```
+| 角色 | 工具链 | 用途 |
+| --- | --- | --- |
+| `scout` | `read, grep, find, ls, bash` | 只读侦查，定位代码与调用链 |
+| `planner` | `read, grep, find, ls` | 只读规划，输出可执行步骤 |
+| `worker` | `read, grep, find, ls, bash, edit, write, subagent` | 实现修改；可派生 `scout` / `reviewer` |
+| `reviewer` | `read, grep, find, ls, bash` | 只读审查，可跑测试/查看 diff |
+| `oracle` | `read, grep, find, ls, bash` | 行动前第二意见，只读 |
+| `researcher` | `web_search, web_fetch, read, grep, find, ls, bash` | 外部资料检索；需要宿主提供 web 工具 |
 
-示例中的 `model` 默认为注释状态（使用宿主默认模型）。要用自己的模型，取消注释并填入 `model: <provider>/<model>:<thinking>`。
+优先级：`project` > `user` > `builtin`。`agentScope` 的 `user` / `project` 只决定加载哪些用户/项目目录；内置角色在三种 scope 下都会加载。`researcher` 的 web 工具缺失时仍可退回本地读取。
+
+`examples/agents/` 保留为可复制的自定义示例（coder / planner / reviewer / scout）；示例中的 `model` 默认为注释状态（使用宿主默认模型）。
 
 ## 调用决策
 

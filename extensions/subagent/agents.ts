@@ -4,6 +4,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 
 export type AgentScope = "user" | "project" | "both";
@@ -42,7 +43,7 @@ export interface AgentConfig {
 	/** 扩展加载：none 时传 --no-extensions；未设置表示继承。 */
 	extensions?: "none";
 	systemPrompt: string;
-	source: "user" | "project";
+	source: "builtin" | "user" | "project";
 	filePath: string;
 }
 
@@ -59,7 +60,7 @@ export interface AgentDiscoveryResult {
 	conflicts: AgentConflict[];
 }
 
-function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig[] {
+function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentConfig[] {
 	const agents: AgentConfig[] = [];
 
 	if (!fs.existsSync(dir)) {
@@ -208,27 +209,25 @@ function findNearestProjectAgentsDir(cwd: string): string | null {
 }
 
 export function discoverAgents(cwd: string, scope: AgentScope): AgentDiscoveryResult {
+	const builtinDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "agents");
 	const userDir = path.join(getAgentDir(), "agents");
 	const projectAgentsDir = findNearestProjectAgentsDir(cwd);
 
+	// 内置角色始终以最低优先级参与；用户/项目同名定义覆盖。
+	const builtinAgents = loadAgentsFromDir(builtinDir, "builtin");
 	const userAgents = scope === "project" ? [] : loadAgentsFromDir(userDir, "user");
 	const projectAgents = scope === "user" || !projectAgentsDir ? [] : loadAgentsFromDir(projectAgentsDir, "project");
 
 	const agentMap = new Map<string, AgentConfig>();
 	const conflicts: AgentConflict[] = [];
 
-	if (scope === "both") {
-		for (const agent of userAgents) agentMap.set(agent.name, agent);
-		for (const agent of projectAgents) {
-			if (agentMap.has(agent.name)) {
-				conflicts.push({ name: agent.name, overriddenSource: "user", winnerSource: "project" });
-			}
-			agentMap.set(agent.name, agent);
+	for (const agent of builtinAgents) agentMap.set(agent.name, agent);
+	for (const agent of userAgents) agentMap.set(agent.name, agent);
+	for (const agent of projectAgents) {
+		if (agentMap.get(agent.name)?.source === "user") {
+			conflicts.push({ name: agent.name, overriddenSource: "user", winnerSource: "project" });
 		}
-	} else if (scope === "user") {
-		for (const agent of userAgents) agentMap.set(agent.name, agent);
-	} else {
-		for (const agent of projectAgents) agentMap.set(agent.name, agent);
+		agentMap.set(agent.name, agent);
 	}
 
 	return { agents: Array.from(agentMap.values()), projectAgentsDir, conflicts };
