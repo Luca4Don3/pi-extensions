@@ -7,6 +7,10 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
+export function worktreeRoot(): string {
+	return path.join(os.tmpdir(), "pi-subagent-worktrees");
+}
+
 export interface WorktreeInfo {
 	/** 临时工作树路径；收尾后会被删除。 */
 	path: string;
@@ -34,7 +38,7 @@ export async function createWorktree(cwd: string): Promise<WorktreeInfo> {
 	} catch {
 		throw new Error("worktree: 当前目录不是 git 仓库");
 	}
-	const root = path.join(os.tmpdir(), "pi-subagent-worktrees");
+	const root = worktreeRoot();
 	await fs.promises.mkdir(root, { recursive: true, mode: 0o700 });
 	const dir = path.join(root, `${Date.now()}-${randomUUID().slice(0, 8)}`);
 	try {

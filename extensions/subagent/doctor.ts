@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentConfig, AgentConflict } from "./agents.js";
+import { worktreeRoot } from "./worktree.js";
 import type { AgentLintIssue } from "./lint.js";
 
 export interface DoctorArtifactStats {
@@ -8,6 +9,35 @@ export interface DoctorArtifactStats {
 	sessions: number;
 	files: number;
 	bytes: number;
+}
+
+export interface WorktreeStats {
+	root: string;
+	count: number;
+	oldestAgeMs?: number;
+}
+
+export async function collectWorktreeStats(root = worktreeRoot()): Promise<WorktreeStats> {
+	const stats: WorktreeStats = { root, count: 0 };
+	let entries: fs.Dirent[];
+	try {
+		entries = await fs.promises.readdir(root, { withFileTypes: true });
+	} catch {
+		return stats;
+	}
+	const now = Date.now();
+	for (const entry of entries) {
+		if (!entry.isDirectory()) continue;
+		stats.count++;
+		try {
+			const stat = await fs.promises.stat(path.join(root, entry.name));
+			const age = now - stat.mtimeMs;
+			if (stats.oldestAgeMs === undefined || age > stats.oldestAgeMs) stats.oldestAgeMs = age;
+		} catch {
+			// 忽略并发删除。
+		}
+	}
+	return stats;
 }
 
 export interface DoctorInput {
@@ -23,6 +53,10 @@ export interface DoctorInput {
 	conflicts?: AgentConflict[];
 	/** 关键环境变量的原始值与生效值。 */
 	environment?: { key: string; raw?: string; effective: string }[];
+	/** 内置角色名，用于标注被覆盖的定义。 */
+	builtinNames?: string[];
+	/** worktree 残留统计。 */
+	worktrees?: WorktreeStats;
 }
 
 function formatBytes(bytes: number): string {
@@ -63,7 +97,7 @@ export async function collectArtifactStats(root: string): Promise<DoctorArtifact
 	return stats;
 }
 
-function formatAgent(agent: AgentConfig): string {
+function formatAgent(agent: AgentConfig, builtinNames: readonly string[] = []): string {
 	const parts = [`- ${agent.name} (${agent.source})`];
 	if (agent.model) parts.push(`model=${agent.model}`);
 	if (agent.tools === undefined) parts.push("tools=全部（继承宿主）");
@@ -74,6 +108,7 @@ function formatAgent(agent: AgentConfig): string {
 	if (agent.verifyTimeoutMs) parts.push(`verifyTimeoutMs=${agent.verifyTimeoutMs}`);
 	if (agent.timeoutMs) parts.push(`timeoutMs=${agent.timeoutMs}`);
 	if (agent.writes !== undefined) parts.push(`writes=${agent.writes}`);
+	if (agent.source !== "builtin" && builtinNames.includes(agent.name)) parts.push("覆盖 builtin");
 	if (agent.skills === "inherit") parts.push("skills=inherit");
 	if (agent.inheritContextFiles === false) parts.push("context=none");
 	if (agent.extensions === "none") parts.push("extensions=none");
@@ -104,11 +139,18 @@ export function formatDoctorReport(input: DoctorInput): string {
 			input.artifacts.bytes,
 		)}）`,
 	);
+	if (input.worktrees) {
+		lines.push(
+			input.worktrees.count > 0
+				? `- worktree 残留: ${input.worktrees.count} 个（${input.worktrees.root}）；确认后 git worktree prune`
+				: "- worktree 残留: 无",
+		);
+	}
 	if (input.agents.length === 0) {
 		lines.push("", "没有发现 agent 定义。检查 ~/.pi/agent/agents/*.md 或 .pi/agents/*.md。");
 	} else {
 		lines.push("", "Agents:");
-		for (const agent of input.agents) lines.push(formatAgent(agent));
+		for (const agent of input.agents) lines.push(formatAgent(agent, input.builtinNames));
 	}
 	if (input.issues?.length) {
 		lines.push("", "配置问题:");

@@ -183,6 +183,8 @@ async function runSingleAgentUnqueued(
 		maxOutputChars,
 	};
 
+	const maxTurns = controls.maxTurns ?? agent.maxTurns;
+
 	// 审计记录：每任务一行；失败不影响任务结果。
 	const recordAudit = async () => {
 		if (!sessionId) return;
@@ -201,6 +203,14 @@ async function runSingleAgentUnqueued(
 				costUsd: currentResult.usage.cost,
 				durationMs: Date.now() - startedAt,
 				artifactPath: currentResult.artifactPath,
+				maxTurns,
+				worktreeBranch: currentResult.worktree?.branch,
+				acceptance: currentResult.acceptance
+					? currentResult.acceptance.passed
+						? "passed"
+						: "failed"
+					: undefined,
+				structured: currentResult.structuredOutput !== undefined,
 			});
 		} catch {
 			// 审计失败不影响任务。
@@ -238,7 +248,6 @@ async function runSingleAgentUnqueued(
 		if (signal?.aborted) throw new Error("Subagent was aborted");
 		let timedOut = false;
 		let turnsExceeded = false;
-		const maxTurns = controls.maxTurns ?? agent.maxTurns;
 		const exitCode = await new Promise<number>((resolve, reject) => {
 			const invocation = getPiInvocation(args);
 			const proc = spawn(invocation.command, invocation.args, {

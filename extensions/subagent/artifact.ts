@@ -110,6 +110,10 @@ export interface AuditRecord {
 	costUsd: number;
 	durationMs: number;
 	artifactPath?: string;
+	maxTurns?: number;
+	worktreeBranch?: string;
+	acceptance?: "passed" | "failed";
+	structured?: boolean;
 }
 
 /** 审计文件阈值：超过后轮转为 runs.1.jsonl。 */

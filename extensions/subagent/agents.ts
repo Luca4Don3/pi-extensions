@@ -58,6 +58,8 @@ export interface AgentDiscoveryResult {
 	projectAgentsDir: string | null;
 	/** 同名 agent 被另一 scope 覆盖的记录（仅 agentScope: "both"）。 */
 	conflicts: AgentConflict[];
+	/** 内置角色名，用于 doctor 标注覆盖关系。 */
+	builtinNames: string[];
 }
 
 function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentConfig[] {
@@ -230,7 +232,12 @@ export function discoverAgents(cwd: string, scope: AgentScope): AgentDiscoveryRe
 		agentMap.set(agent.name, agent);
 	}
 
-	return { agents: Array.from(agentMap.values()), projectAgentsDir, conflicts };
+	return {
+		agents: Array.from(agentMap.values()),
+		projectAgentsDir,
+		conflicts,
+		builtinNames: builtinAgents.map((agent) => agent.name),
+	};
 }
 
 export function formatAgentList(agents: AgentConfig[], maxItems: number): { text: string; remaining: number } {

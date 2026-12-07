@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
-const { formatDoctorReport, collectArtifactStats } = await jiti.import(
+const { formatDoctorReport, collectArtifactStats, collectWorktreeStats } = await jiti.import(
 	new URL("../doctor.ts", import.meta.url).pathname,
 );
 
@@ -99,4 +99,31 @@ test("环境诊断显示原始值与生效值", () => {
 	assert.match(report, /环境:/);
 	assert.match(report, /PI_SUBAGENT_MAX_CONCURRENCY=abc → 4/);
 	assert.match(report, /PI_SUBAGENT_MAX_COST_USD=\(未设置\) → 未限制/);
+});
+
+test("doctor 标注覆盖 builtin 并显示 worktree 残留", async () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-worktree-"));
+	try {
+		fs.mkdirSync(path.join(root, "a"));
+		fs.mkdirSync(path.join(root, "b"));
+		const stats = await collectWorktreeStats(root);
+		assert.equal(stats.count, 2);
+		assert.ok(stats.oldestAgeMs !== undefined);
+		const report = formatDoctorReport({
+			cwd: "/repo",
+			agents: [
+				{ name: "scout", description: "d", source: "user", filePath: "/x", systemPrompt: "" },
+			],
+			projectAgentsDir: null,
+			maxConcurrency: { raw: undefined, effective: 4, active: 0, queued: 0 },
+			depth: { current: 0, max: 2 },
+			artifacts: { root: "/tmp/x", sessions: 0, files: 0, bytes: 0 },
+			builtinNames: ["scout"],
+			worktrees: stats,
+		});
+		assert.match(report, /scout \(user\).*覆盖 builtin/);
+		assert.match(report, /worktree 残留: 2 个/);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
 });
