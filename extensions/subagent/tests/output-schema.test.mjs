@@ -120,6 +120,20 @@ test("JSON Schema 子集校验", () => {
 test("loadOutputSchema 支持内联与文件路径并拒绝越界", async () => {
 	assert.deepEqual(await loadOutputSchema('{"type":"object"}', "/tmp"), { type: "object" });
 	await assert.rejects(loadOutputSchema("../outside.json", "/tmp"), /工作目录内/);
+	const root = fs.mkdtempSync(join(tmpdir(), "pi-schema-link-"));
+	const outside = fs.mkdtempSync(join(tmpdir(), "pi-schema-outside-"));
+	try {
+		fs.writeFileSync(join(outside, "schema.json"), "{}");
+		try {
+			fs.symlinkSync(join(outside, "schema.json"), join(root, "link.json"));
+			await assert.rejects(loadOutputSchema("link.json", root), /工作目录内/);
+		} catch {
+			// symlink 不可用时跳过。
+		}
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+		fs.rmSync(outside, { recursive: true, force: true });
+	}
 });
 
 test("outputSchema 通过时保留 structuredOutput", async () => {

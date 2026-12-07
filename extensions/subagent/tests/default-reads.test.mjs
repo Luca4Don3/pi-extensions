@@ -19,9 +19,9 @@ test("读取文件、报告缺失并拒绝越界路径", async () => {
 	fs.writeFileSync(path.join(root, "a.txt"), "alpha\n");
 	fs.writeFileSync(path.join(outside, "outside.txt"), "TOPSECRET");
 	try {
-		const result = await readDefaultReads(root, ["a.txt", "missing.txt", "../outside.txt"]);
+		const result = await readDefaultReads(root, ["a.txt", "missing.txt", "../outside.txt", "link.txt"]);
 		assert.deepEqual(result.loaded, ["a.txt"]);
-		assert.deepEqual(result.missing, ["missing.txt", "../outside.txt"]);
+		assert.deepEqual(result.missing, ["missing.txt", "../outside.txt", "link.txt"]);
 		assert.match(result.text, /## Preloaded files/);
 		assert.match(result.text, /alpha/);
 		assert.doesNotMatch(result.text, /TOPSECRET/);

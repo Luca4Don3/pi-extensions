@@ -75,6 +75,17 @@ export interface AgentDiscoveryResult {
 	builtinNames: string[];
 }
 
+function readStringList(value: unknown): string[] | undefined {
+	const items = Array.isArray(value)
+		? value
+		: typeof value === "string"
+			? value.split(",")
+			: undefined;
+	if (!items) return undefined;
+	const list = items.map((item) => String(item).trim()).filter(Boolean);
+	return list.length > 0 ? list : undefined;
+}
+
 function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentConfig[] {
 	const agents: AgentConfig[] = [];
 
@@ -102,6 +113,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 		}
 
 		const { frontmatter, body } = parseFrontmatter<Record<string, string>>(content);
+		const raw = frontmatter as unknown as Record<string, unknown>;
 
 		if (!frontmatter.name || !frontmatter.description) {
 			continue;
@@ -109,7 +121,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 
 		// tools 三种语义：未声明/inherit = 继承宿主全部；none = 不加载工具；
 		// 其余为逗号分隔的白名单。空列表也可能来自 `tools:`，按 inherit 处理。
-		const toolsRaw = frontmatter.tools;
+		const toolsRaw = raw.tools;
 		let tools: string[] | undefined;
 		if (typeof toolsRaw === "string") {
 			const value = toolsRaw.trim();
@@ -122,27 +134,19 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 					.filter(Boolean);
 				tools = parsed.length > 0 ? parsed : undefined;
 			}
+		} else if (Array.isArray(toolsRaw)) {
+			tools = readStringList(toolsRaw);
 		}
 
 		const maxOutputChars = Number(frontmatter.maxOutputChars);
 		const maxPreviousChars = Number(frontmatter.maxPreviousChars);
 		// 兼容两种常见键名：allowed_subagents 与 subagent_agents。
-		const allowedRaw = frontmatter.allowed_subagents ?? frontmatter.subagent_agents;
-		const allowedSubagents = allowedRaw
-			?.split(",")
-			.map((name: string) => name.trim())
-			.filter(Boolean);
-		const verifyRaw = frontmatter.verify;
+		const allowedRaw = raw.allowed_subagents ?? raw.subagent_agents;
+		const allowedSubagents = readStringList(allowedRaw);
+		const verifyRaw = raw.verify;
 		const verify = typeof verifyRaw === "string" && verifyRaw.trim() ? verifyRaw.trim() : undefined;
 		const verifyTimeoutMs = Number(frontmatter.verifyTimeoutMs);
-		const unsetEnvRaw = frontmatter.unsetEnv;
-		const unsetEnv =
-			typeof unsetEnvRaw === "string"
-				? unsetEnvRaw
-						.split(",")
-						.map((key: string) => key.trim())
-						.filter(Boolean)
-				: [];
+		const unsetEnv = readStringList(raw.unsetEnv) ?? [];
 		const inheritContextFilesRaw = frontmatter.inheritContextFiles;
 		const inheritContextFiles =
 			inheritContextFilesRaw !== undefined && String(inheritContextFilesRaw).toLowerCase() === "false"
@@ -157,9 +161,13 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 		const timeoutMsRaw = Number(frontmatter.timeoutMs);
 		const timeoutMs = Number.isFinite(timeoutMsRaw) && timeoutMsRaw >= 1000 ? timeoutMsRaw : undefined;
 		const outputRaw = frontmatter.output;
-		const outputSchemaRaw = frontmatter.outputSchema;
+		const outputSchemaRaw = raw.outputSchema;
 		const outputSchema =
-			typeof outputSchemaRaw === "string" && outputSchemaRaw.trim() ? outputSchemaRaw.trim() : undefined;
+			typeof outputSchemaRaw === "string"
+				? outputSchemaRaw.trim() || undefined
+				: outputSchemaRaw && typeof outputSchemaRaw === "object"
+					? JSON.stringify(outputSchemaRaw)
+					: undefined;
 		const output =
 			outputSchema || (typeof outputRaw === "string" && outputRaw.trim().toLowerCase() === "json")
 				? "json"
@@ -169,14 +177,11 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 			Number.isInteger(maxConcurrencyRaw) && maxConcurrencyRaw > 0 ? maxConcurrencyRaw : undefined;
 		const maxTurnsRaw = Number(frontmatter.maxTurns);
 		const maxTurns = Number.isInteger(maxTurnsRaw) && maxTurnsRaw > 0 ? maxTurnsRaw : undefined;
-		const tagsRaw = frontmatter.tags;
+		const tagsRaw = readStringList(raw.tags);
 		const tags = tagsRaw
-			? [...new Set(tagsRaw.split(",").map((tag: string) => tag.trim().toLowerCase()).filter(Boolean))]
+			? [...new Set(tagsRaw.map((tag) => tag.toLowerCase()))]
 			: undefined;
-		const defaultReadsRaw = frontmatter.defaultReads;
-		const defaultReads = defaultReadsRaw
-			? defaultReadsRaw.split(",").map((file: string) => file.trim()).filter(Boolean)
-			: undefined;
+		const defaultReads = readStringList(raw.defaultReads);
 		const writesRaw = frontmatter.writes;
 		const writesValue = writesRaw === undefined ? undefined : String(writesRaw).trim().toLowerCase();
 		const writes = writesValue === "true" ? true : writesValue === "false" ? false : undefined;
