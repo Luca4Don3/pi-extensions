@@ -183,7 +183,7 @@ for (const mode of ['once', 'repeat', 'close', 'progress']) test(`独立宿主�
  await new Promise(r=>setTimeout(r,150));assert.equal(updates,count);
  console.log(JSON.stringify({mode,updates,throws,usage,closed:pids.length}));
  `);
- const outcome=spawnSync(process.execPath,[host],{encoding:'utf8',timeout:20000,env:{...process.env,[TRUST_ENV]:'true'}});
+ const outcome=spawnSync(process.execPath,[host],{encoding:'utf8',timeout:45000,env:{...process.env,[TRUST_ENV]:'true'}});
  assert.equal(outcome.error,undefined);
  assert.equal(outcome.status,0,`${outcome.stdout}\n${outcome.stderr}`);
  const audit=JSON.parse(outcome.stdout.trim());

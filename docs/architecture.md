@@ -14,7 +14,7 @@ pi 工具调用
   → 返回压缩摘要与工具详情
 ```
 
-`/subagent-doctor` 走独立路径：发现 agent、检查定义与模型、汇总并发/嵌套/落盘/worktree/环境状态。`/subagent-audit [days]` 汇总最近 N 天的审计记录。
+`/subagent-doctor` 走独立路径：发现 agent、检查定义与模型、汇总并发/嵌套/落盘/worktree/环境状态。`/subagent-audit [days]` 汇总最近 N 天的审计记录与按天趋势。
 
 ## 模块职责
 
