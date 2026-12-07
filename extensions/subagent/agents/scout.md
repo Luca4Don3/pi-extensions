@@ -4,6 +4,7 @@ description: 快速侦查 - 定位相关代码并返回极简交接摘要
 tools: read, grep, find, ls, bash
 # 取消注释并填入你自己的模型；保持注释则由 subagent 使用宿主默认模型。
 # model: <provider>/<model>:<thinking>
+tags: recon, read-only, explore
 maxTurns: 80
 maxOutputChars: 1200
 maxPreviousChars: 1200

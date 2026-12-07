@@ -107,6 +107,7 @@ function formatAgent(agent: AgentConfig, builtinNames: readonly string[] = []): 
 	if (agent.verify) parts.push(`verify="${agent.verify}"`);
 	if (agent.verifyTimeoutMs) parts.push(`verifyTimeoutMs=${agent.verifyTimeoutMs}`);
 	if (agent.timeoutMs) parts.push(`timeoutMs=${agent.timeoutMs}`);
+	if (agent.tags?.length) parts.push(`tags=${agent.tags.join(",")}`);
 	if (agent.writes !== undefined) parts.push(`writes=${agent.writes}`);
 	if (agent.source !== "builtin" && builtinNames.includes(agent.name)) parts.push("覆盖 builtin");
 	if (agent.skills === "inherit") parts.push("skills=inherit");

@@ -4,6 +4,7 @@ description: 外部资料研究 - 使用 web 工具查证事实并给出带来�
 tools: web_search, web_fetch, read, grep, find, ls, bash
 # 需要宿主安装并提供 web_search / web_fetch 工具；缺失时只用本地读取。
 # model: <provider>/<model>:<thinking>
+tags: research, web, read-only
 maxTurns: 80
 maxOutputChars: 2400
 maxPreviousChars: 2400

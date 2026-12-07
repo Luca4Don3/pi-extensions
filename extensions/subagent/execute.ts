@@ -1,4 +1,4 @@
-import { discoverAgents, type AgentConfig, type AgentScope } from "./agents.js";
+import { discoverAgents, findUniqueAgentByTags, type AgentConfig, type AgentScope } from "./agents.js";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -47,6 +47,32 @@ export async function executeSubagent(
 			const sessionId = ctx.sessionManager?.getSessionId?.();
 			const discovery = discoverAgents(ctx.cwd, agentScope);
 			const agents = discovery.agents;
+			// agentTags 仅用于 single 模式；与 agent 名称互斥。
+			if (params.agentTags && params.agentTags.length > 0) {
+				if (params.agent) {
+					return {
+						content: [{ type: "text", text: "agent 与 agentTags 只能二选一。" }],
+						details: { mode: "single", agentScope, projectAgentsDir: discovery.projectAgentsDir, results: [] },
+						isError: true,
+					};
+				}
+				if (params.tasks || params.chain) {
+					return {
+						content: [{ type: "text", text: "agentTags 目前只支持 single 模式。" }],
+						details: { mode: "single", agentScope, projectAgentsDir: discovery.projectAgentsDir, results: [] },
+						isError: true,
+					};
+				}
+				const selected = findUniqueAgentByTags(agents, params.agentTags);
+				if (!selected.agent) {
+					return {
+						content: [{ type: "text", text: selected.error ?? "无法按标签选择 agent。" }],
+						details: { mode: "single", agentScope, projectAgentsDir: discovery.projectAgentsDir, results: [] },
+						isError: true,
+					};
+				}
+				params.agent = selected.agent.name;
+			}
 			const confirmProjectAgents = params.confirmProjectAgents ?? true;
 			const requestedMaxOutputChars = params.maxOutputChars;
 			const requestedMaxPreviousChars = params.maxPreviousChars;
