@@ -269,7 +269,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 注意：写任务推断只看 `tools` 是否含 `edit`/`write`；`bash` 也能写文件（重定向、`sed -i` 等），但不会被识别为写任务。只读角色若保留 `bash`，需要显式 `writes: true` 才能让写锁覆盖，或避免用 `bash` 做写操作。
 
-worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree: true` 时，子代理在临时 git worktree 中运行，主工作区不变。完成后若有改动，自动提交到 `pi-agent-*` 分支，结果返回分支名与 `git merge` 命令；无改动则直接清理。仅支持 single/parallel：chain 会直接拒绝，因为每个步骤使用独立工作树，前一步改动不会进入下一步。worktree 不包含未跟踪文件和 `node_modules`，依赖需要自行安装；失败或取消时未提交的改动会丢弃，收尾失败会保留工作树路径以便人工恢复，崩溃残留需手动 `git worktree prune`。非 git 目录会直接报错。
+worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree: true` 时，子代理在临时 git worktree 中运行，主工作区不变。完成后若有改动，自动提交到 `pi-agent-*` 分支，结果返回分支名与 `git merge` 命令；无改动则直接清理。仅支持 single/parallel：chain 会直接拒绝，因为每个步骤使用独立工作树，前一步改动不会进入下一步。worktree 不包含未跟踪文件和 `node_modules`，依赖需要自行安装；失败或取消时未提交的改动会丢弃，收尾失败会保留工作树路径。派发 worktree 任务时会自动清理已退出进程留下的干净工作树；dirty 工作树会保留，需人工检查。非 git 目录会直接报错。
 
 嵌套限制：子代理进程通过 `PI_SUBAGENT_DEPTH` 记录层级，主会话为 0；默认最多 2 层，可用 `PI_SUBAGENT_MAX_DEPTH` 调整（0 表示不限制）。达到上限时会在启动任何子进程前拒绝。agent frontmatter 可用 `allowed_subagents`（或 `subagent_agents`）限定它能继续派发哪些角色，未设置表示不限制；白名单只对直接子代生效，不会沿链继承。
 
