@@ -118,6 +118,7 @@ test("6b. 内置角色始终存在且工具链可用", () => {
 	assert.ok(worker.tools?.includes("edit"));
 	assert.ok(worker.tools?.includes("subagent"));
 	assert.deepEqual(worker.allowedSubagents, ["scout", "reviewer"]);
+	for (const agent of builtin) assert.ok(agent.maxTurns && agent.maxTurns >= 40, `${agent.name} 缺少 maxTurns`);
 });
 
 test("7. formatAgentList 的列表与剩余计数", () => {
@@ -143,13 +144,20 @@ test("7. formatAgentList 的列表与剩余计数", () => {
 
 const indexModule = await jiti.import(fileURLToPath(new URL("../index.ts", import.meta.url)));
 const registeredTools = [];
-indexModule.default({ registerTool: (tool) => registeredTools.push(tool), getThinkingLevel: () => "medium", registerCommand: () => {} });
+const registeredCommands = [];
+indexModule.default({
+	registerTool: (tool) => registeredTools.push(tool),
+	getThinkingLevel: () => "medium",
+	registerCommand: (name) => registeredCommands.push(name),
+});
 const subagentTool = registeredTools[0];
 
 test("8. 注册 subagent 工具并暴露决策指南", () => {
 	assert.equal(subagentTool.name, "subagent");
 	assert.equal(typeof subagentTool.promptSnippet, "string");
 	assert.ok(Array.isArray(subagentTool.promptGuidelines));
+	assert.ok(registeredCommands.includes("subagent-doctor"));
+	assert.ok(registeredCommands.includes("subagent-audit"));
 	assert.ok(subagentTool.promptGuidelines.length >= 6, "指南条目过少，判断标准不完整");
 });
 

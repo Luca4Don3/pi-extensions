@@ -4,6 +4,7 @@ description: 编码执行专家 - 最小必要实现并返回极简结果摘要
 tools: read, grep, find, ls, bash, edit, write
 # 取消注释并填入你自己的模型；保持注释则由 subagent 使用宿主默认模型。
 # model: <provider>/<model>:<thinking>
+maxTurns: 120
 maxOutputChars: 1500
 maxPreviousChars: 1200
 ---
