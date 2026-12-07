@@ -10,15 +10,22 @@ const TaskThinkingSchema = StringEnum(THINKING_LEVELS, {
 	description: "按本任务难度选择思考等级，不得高于主会话；优先于调用级 thinking。省略时侦查默认为 low，其他角色为 medium，并按主会话上限封顶。",
 });
 
+const AgentTagsSchema = Type.Array(Type.String({ minLength: 1 }), {
+	minItems: 1,
+	description: "按能力标签选择 agent（所有标签都需匹配，且只能匹配一个 agent）；与 agent 互斥。",
+});
+
 const TaskItem = Type.Object({
-	agent: Type.String({ description: "Name of the agent to invoke" }),
+	agent: Type.Optional(Type.String({ description: "Name of the agent to invoke" })),
+	agentTags: Type.Optional(AgentTagsSchema),
 	task: Type.String({ description: "Task to delegate to the agent" }),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
 	thinking: Type.Optional(TaskThinkingSchema),
 });
 
 const ChainItem = Type.Object({
-	agent: Type.String({ description: "Name of the agent to invoke" }),
+	agent: Type.Optional(Type.String({ description: "Name of the agent to invoke" })),
+	agentTags: Type.Optional(AgentTagsSchema),
 	task: Type.String({ description: "Task with optional {previous} placeholder for prior output" }),
 	id: Type.Optional(
 		Type.String({
@@ -62,13 +69,7 @@ export function asThinkingLevel(value: unknown): ThinkingLevel | undefined {
  */
 export const SubagentParams = Type.Object({
 	agent: Type.Optional(Type.String({ description: "Name of the agent to invoke (for single mode)" })),
-	agentTags: Type.Optional(
-		Type.Array(Type.String({ minLength: 1 }), {
-			minItems: 1,
-			description:
-				"按能力标签选择 single agent（所有标签都需匹配，且只能匹配一个 agent）；与 agent 互斥。",
-		}),
-	),
+	agentTags: Type.Optional(AgentTagsSchema),
 	task: Type.Optional(Type.String({ description: "Task to delegate (for single mode)" })),
 	tasks: Type.Optional(Type.Array(TaskItem, { description: "Array of {agent, task} for parallel execution" })),
 	chain: Type.Optional(Type.Array(ChainItem, { description: "Array of {agent, task} for sequential execution" })),

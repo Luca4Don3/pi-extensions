@@ -34,6 +34,9 @@ import { getFinalOutput } from "./message-output.js";
 import { mapWithConcurrencyLimit } from "./concurrency.js";
 import { resolveModelConfig, type ResolvedModelConfig } from "./model-config.js";
 
+type ResolvedTaskItem = Omit<NonNullable<SubagentParamsType["tasks"]>[number], "agent"> & { agent: string };
+type ResolvedChainItem = Omit<NonNullable<SubagentParamsType["chain"]>[number], "agent"> & { agent: string };
+
 export async function executeSubagent(
 	pi: ExtensionAPI,
 	params: SubagentParamsType,
@@ -47,31 +50,43 @@ export async function executeSubagent(
 			const sessionId = ctx.sessionManager?.getSessionId?.();
 			const discovery = discoverAgents(ctx.cwd, agentScope);
 			const agents = discovery.agents;
-			// agentTags 仅用于 single 模式；与 agent 名称互斥。
-			if (params.agentTags && params.agentTags.length > 0) {
-				if (params.agent) {
-					return {
-						content: [{ type: "text", text: "agent 与 agentTags 只能二选一。" }],
-						details: { mode: "single", agentScope, projectAgentsDir: discovery.projectAgentsDir, results: [] },
-						isError: true,
-					};
-				}
+			const selectionError = (text: string) => ({
+				content: [{ type: "text" as const, text }],
+				details: { mode: "single" as const, agentScope, projectAgentsDir: discovery.projectAgentsDir, results: [] },
+				isError: true,
+			});
+			let selectedAgent = params.agent?.trim() || undefined;
+			if (params.agentTags?.length) {
+				if (selectedAgent) return selectionError("agent 与 agentTags 只能二选一。");
 				if (params.tasks || params.chain) {
-					return {
-						content: [{ type: "text", text: "agentTags 目前只支持 single 模式。" }],
-						details: { mode: "single", agentScope, projectAgentsDir: discovery.projectAgentsDir, results: [] },
-						isError: true,
-					};
+					return selectionError("顶层 agentTags 仅用于 single；parallel/chain 请在每个步骤里设置 agentTags。");
 				}
 				const selected = findUniqueAgentByTags(agents, params.agentTags);
-				if (!selected.agent) {
-					return {
-						content: [{ type: "text", text: selected.error ?? "无法按标签选择 agent。" }],
-						details: { mode: "single", agentScope, projectAgentsDir: discovery.projectAgentsDir, results: [] },
-						isError: true,
-					};
-				}
-				params.agent = selected.agent.name;
+				if (!selected.agent) return selectionError(selected.error ?? "无法按标签选择 agent。");
+				selectedAgent = selected.agent.name;
+			}
+			const resolveItemAgent = (item: { agent?: string; agentTags?: string[] }, label: string): string => {
+				const name = item.agent?.trim();
+				if (name && item.agentTags?.length) throw new Error(`${label}: agent 与 agentTags 只能二选一。`);
+				if (!name && !item.agentTags?.length) throw new Error(`${label}: 必须提供 agent 或 agentTags。`);
+				if (name) return name;
+				const selected = findUniqueAgentByTags(agents, item.agentTags!);
+				if (!selected.agent) throw new Error(`${label}: ${selected.error}`);
+				return selected.agent.name;
+			};
+			let resolvedTasks: ResolvedTaskItem[] | undefined;
+			let resolvedChain: ResolvedChainItem[] | undefined;
+			try {
+				resolvedTasks = params.tasks?.map((task, index) => ({
+					...task,
+					agent: resolveItemAgent(task, `tasks[${index}]`),
+				}));
+				resolvedChain = params.chain?.map((step, index) => ({
+					...step,
+					agent: resolveItemAgent(step, `chain[${index}]`),
+				}));
+			} catch (error) {
+				return selectionError((error as Error).message);
 			}
 			const confirmProjectAgents = params.confirmProjectAgents ?? true;
 			const requestedMaxOutputChars = params.maxOutputChars;
@@ -116,9 +131,9 @@ export async function executeSubagent(
 				return Math.max(400, Math.min(16000, Math.floor(requestedMaxPreviousChars ?? configured ?? maxPreviousChars)));
 			};
 
-			const hasChain = (params.chain?.length ?? 0) > 0;
-			const hasTasks = (params.tasks?.length ?? 0) > 0;
-			const hasSingle = Boolean(params.agent && params.task);
+			const hasChain = (resolvedChain?.length ?? 0) > 0;
+			const hasTasks = (resolvedTasks?.length ?? 0) > 0;
+			const hasSingle = Boolean(selectedAgent && params.task);
 			const modeCount = Number(hasChain) + Number(hasTasks) + Number(hasSingle);
 
 			const makeDetails =
@@ -165,9 +180,9 @@ export async function executeSubagent(
 			const allowedSubagents = readAllowedAgents();
 			if (allowedSubagents !== undefined) {
 				const requested = new Set<string>();
-				if (params.agent) requested.add(params.agent);
-				if (params.tasks) for (const task of params.tasks) requested.add(task.agent);
-				if (params.chain) for (const step of params.chain) requested.add(step.agent);
+				if (selectedAgent) requested.add(selectedAgent);
+				if (resolvedTasks) for (const task of resolvedTasks) requested.add(task.agent);
+				if (resolvedChain) for (const step of resolvedChain) requested.add(step.agent);
 				const denied = [...requested].filter((name) => !allowedSubagents.includes(name));
 				if (denied.length > 0) {
 					return {
@@ -224,10 +239,10 @@ export async function executeSubagent(
 					);
 				};
 				modelConfigs = hasChain
-					? params.chain!.map((step) => resolveTaskConfig(step.agent, step.thinking))
+					? resolvedChain!.map((step) => resolveTaskConfig(step.agent, step.thinking))
 					: hasTasks
-						? params.tasks!.map((task) => resolveTaskConfig(task.agent, task.thinking))
-						: [resolveTaskConfig(params.agent ?? "")];
+						? resolvedTasks!.map((task) => resolveTaskConfig(task.agent, task.thinking))
+						: [resolveTaskConfig(selectedAgent ?? "")];
 				// 模型作用域：在启动任何子进程前拒绝越界模型，模型参数无法绕过。
 				const parentModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 				const modelScope = resolveModelScope(process.env, parentModel);
@@ -275,9 +290,9 @@ export async function executeSubagent(
 			const maySkipProjectConfirm = confirmProjectAgents === false && hostTrustsProjectAgents;
 			if ((agentScope === "project" || agentScope === "both") && !maySkipProjectConfirm) {
 				const requestedAgentNames = new Set<string>();
-				if (params.chain) for (const step of params.chain) requestedAgentNames.add(step.agent);
-				if (params.tasks) for (const t of params.tasks) requestedAgentNames.add(t.agent);
-				if (params.agent) requestedAgentNames.add(params.agent);
+				if (resolvedChain) for (const step of resolvedChain) requestedAgentNames.add(step.agent);
+				if (resolvedTasks) for (const t of resolvedTasks) requestedAgentNames.add(t.agent);
+				if (selectedAgent) requestedAgentNames.add(selectedAgent);
 
 				const projectAgentsRequested = Array.from(requestedAgentNames)
 					.map((name) => agents.find((a) => a.name === name))
@@ -304,7 +319,7 @@ export async function executeSubagent(
 				}
 			}
 
-			if (params.chain && params.chain.length > 0) {
+			if (resolvedChain && resolvedChain.length > 0) {
 				if (params.worktree) {
 					return {
 						content: [
@@ -317,7 +332,7 @@ export async function executeSubagent(
 						isError: true,
 					};
 				}
-				const chainError = validateChainSteps(params.chain);
+				const chainError = validateChainSteps(resolvedChain);
 				if (chainError) {
 					return {
 						content: [{ type: "text", text: chainError }],
@@ -331,8 +346,8 @@ export async function executeSubagent(
 				// 整条链共享一个总时限，避免多步累加把主代理卡住数小时。
 				const chainDeadline = Date.now() + chainTimeoutMs;
 
-				for (let i = 0; i < params.chain.length; i++) {
-					const step = params.chain[i];
+				for (let i = 0; i < resolvedChain.length; i++) {
+					const step = resolvedChain[i];
 					const taskWithContext = renderChainTask(step.task, previousOutput, stepOutputs);
 
 					// Create update callback that includes all previous results
@@ -433,32 +448,32 @@ export async function executeSubagent(
 				};
 			}
 
-			if (params.tasks && params.tasks.length > 0) {
-				if (params.tasks.length > MAX_PARALLEL_TASKS)
+			if (resolvedTasks && resolvedTasks.length > 0) {
+				if (resolvedTasks.length > MAX_PARALLEL_TASKS)
 					return {
 						content: [
 							{
 								type: "text",
-								text: `Too many parallel tasks (${params.tasks.length}). Max is ${MAX_PARALLEL_TASKS}.`,
+								text: `Too many parallel tasks (${resolvedTasks.length}). Max is ${MAX_PARALLEL_TASKS}.`,
 							},
 						],
 						details: makeDetails("parallel")([]),
 					};
 
 				// Track all results for streaming updates
-				const allResults: SingleResult[] = new Array(params.tasks.length);
+				const allResults: SingleResult[] = new Array(resolvedTasks.length);
 
 				// Initialize placeholder results
-				for (let i = 0; i < params.tasks.length; i++) {
+				for (let i = 0; i < resolvedTasks.length; i++) {
 					allResults[i] = {
-						agent: params.tasks[i].agent,
+						agent: resolvedTasks[i].agent,
 						agentSource: "unknown",
-						task: params.tasks[i].task,
+						task: resolvedTasks[i].task,
 						exitCode: -1, // -1 = still running
 						messages: [],
 						stderr: "",
 						usage: createUsageStats(),
-						maxOutputChars: getAgentOutputLimit(params.tasks[i].agent),
+						maxOutputChars: getAgentOutputLimit(resolvedTasks[i].agent),
 					};
 				}
 
@@ -477,7 +492,7 @@ export async function executeSubagent(
 
 				let results: SingleResult[];
 				try {
-					results = await mapWithConcurrencyLimit(params.tasks, MAX_CONCURRENCY, async (t, index, combinedSignal) => {
+					results = await mapWithConcurrencyLimit(resolvedTasks, MAX_CONCURRENCY, async (t, index, combinedSignal) => {
 						const budgetReason = budgetExceeded(budget, spent);
 						if (budgetReason) {
 							const skipped: SingleResult = {
@@ -560,7 +575,7 @@ export async function executeSubagent(
 				};
 			}
 
-			if (params.agent && params.task) {
+			if (selectedAgent && params.task) {
 				const budgetReason = budgetExceeded(budget, spent);
 				if (budgetReason) {
 					return {
@@ -572,7 +587,7 @@ export async function executeSubagent(
 				const result = await runSingleAgent(
 					ctx.cwd,
 					agents,
-					params.agent,
+					selectedAgent,
 					params.task,
 					params.cwd,
 					undefined,
@@ -580,8 +595,8 @@ export async function executeSubagent(
 					onUpdate,
 					makeDetails("single"),
 					modelConfigs[0],
-					getAgentOutputLimit(params.agent),
-					{ recordUsage, timeoutMs: resolveTimeout(params.agent ?? ""), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(params.agent ?? "") },
+					getAgentOutputLimit(selectedAgent),
+					{ recordUsage, timeoutMs: resolveTimeout(selectedAgent ?? ""), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(selectedAgent ?? "") },
 				);
 				addUsage(spent, result.usage);
 				const isError = isFailedResult(result);
