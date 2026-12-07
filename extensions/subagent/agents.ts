@@ -9,6 +9,13 @@ import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 
 export type AgentScope = "user" | "project" | "both";
 
+export const DISABLE_BUILTINS_ENV = "PI_SUBAGENT_DISABLE_BUILTINS";
+
+/** 宿主可通过环境变量整体禁用内置角色。 */
+export function builtinsDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+	return env[DISABLE_BUILTINS_ENV]?.trim().toLowerCase() === "true";
+}
+
 export interface AgentConfig {
 	name: string;
 	description: string;
@@ -215,8 +222,8 @@ export function discoverAgents(cwd: string, scope: AgentScope): AgentDiscoveryRe
 	const userDir = path.join(getAgentDir(), "agents");
 	const projectAgentsDir = findNearestProjectAgentsDir(cwd);
 
-	// 内置角色始终以最低优先级参与；用户/项目同名定义覆盖。
-	const builtinAgents = loadAgentsFromDir(builtinDir, "builtin");
+	// 内置角色默认以最低优先级参与；用户/项目同名定义覆盖，宿主可整体禁用。
+	const builtinAgents = builtinsDisabled() ? [] : loadAgentsFromDir(builtinDir, "builtin");
 	const userAgents = scope === "project" ? [] : loadAgentsFromDir(userDir, "user");
 	const projectAgents = scope === "user" || !projectAgentsDir ? [] : loadAgentsFromDir(projectAgentsDir, "project");
 

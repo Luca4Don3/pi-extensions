@@ -308,6 +308,7 @@ worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree:
 | `PI_SUBAGENT_DEPTH` | `0` | 当前层级，由插件写入子进程，不建议手动设置 |
 | `PI_SUBAGENT_ALLOWED_AGENTS` | 未设置 | 当前层可派发的 agent，由插件写入子进程 |
 | `PI_SUBAGENT_ALLOWED_MODELS` | 未设置 | 模型作用域，逗号分隔 `provider/id` glob，支持 `inherit` |
+| `PI_SUBAGENT_DISABLE_BUILTINS` | 未设置 | 设为 `true` 时禁用全部内置角色 |
 | `PI_SUBAGENT_MAX_COST_USD` | 未设置 | 单次调用的累计成本上限 |
 | `PI_SUBAGENT_MAX_TOKENS` | 未设置 | 单次调用的累计 token 上限 |
 | `PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE` | 未设置 | 为 `true` 时允许调用参数 `acceptance: false` 跳过验收 |
@@ -355,6 +356,8 @@ agent frontmatter 字段见下一节。
 | `reviewer` | `read, grep, find, ls, bash` | 只读审查，可跑测试/查看 diff |
 | `oracle` | `read, grep, find, ls, bash` | 行动前第二意见，只读 |
 | `researcher` | `web_search, web_fetch, read, grep, find, ls, bash` | 外部资料检索；需要宿主提供 web 工具 |
+
+设置 `PI_SUBAGENT_DISABLE_BUILTINS=true` 可整体禁用内置角色。
 
 优先级：`project` > `user` > `builtin`。`agentScope` 的 `user` / `project` 只决定加载哪些用户/项目目录；内置角色在三种 scope 下都会加载。`researcher` 的 web 工具缺失时仍可退回本地读取。
 
