@@ -265,3 +265,34 @@ test("写任务排队时发送等待提示", async () => {
 		restore();
 	}
 });
+
+test("本机存活进程的旧锁不会被清理", async () => {
+	const repo = fs.mkdtempSync(join(resolve(".temp"), "subagent-live-lock-"));
+	const file = lockFilePath(repo);
+	fs.mkdirSync(dirname(file), { recursive: true });
+	fs.writeFileSync(
+		file,
+		JSON.stringify({
+			pid: process.pid,
+			host: os.hostname(),
+			token: "live",
+			createdAt: Date.now() - 2 * 60 * 60 * 1000,
+		}),
+	);
+	const controller = new AbortController();
+	try {
+		const started = Date.now();
+		const pending = getWriteLock(repo).run(async () => "acquired", controller.signal);
+		setTimeout(() => controller.abort(), 150);
+		await assert.rejects(pending, /aborted/);
+		assert.ok(Date.now() - started < 1000);
+		assert.equal(fs.existsSync(file), true, "存活进程的锁不应被删除");
+	} finally {
+		try {
+			fs.unlinkSync(file);
+		} catch {
+			// 已清理。
+		}
+		fs.rmSync(repo, { recursive: true, force: true });
+	}
+});

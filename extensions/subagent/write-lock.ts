@@ -78,8 +78,12 @@ async function removeIfStale(file: string): Promise<void> {
 		}
 		return;
 	}
+	// 本机进程只要仍存活就不抢锁，即使持锁超过 30 分钟（长任务合法）。
+	// 仅本机进程不存在，或跨主机/损坏文件超过 30 分钟时才清理。
 	const stale =
-		(info.host === os.hostname() && !processAlive(info.pid)) || Date.now() - info.createdAt > LOCK_STALE_MS;
+		info.host === os.hostname()
+			? !processAlive(info.pid)
+			: Date.now() - info.createdAt > LOCK_STALE_MS;
 	if (stale) {
 		try {
 			await fs.promises.unlink(file);
