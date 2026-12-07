@@ -283,6 +283,8 @@ worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree:
 
 失败分类：结果详情的 `failureKind` 区分 `spawn`（无法启动）、`timeout`、`aborted`、`empty`（无文本输出）、`model`（模型返回 error）、`output`（输出超限）、`runtime`（其他异常）、`acceptance`（验收命令未通过）、`budget`（用量预算耗尽）、`schema`（output: json 解析失败）、`turns`（超过最大轮次）。错误文本与并行摘要也会带上分类，便于决定重试、缩小任务还是放弃。
 
+输出结构：`outputSchema` 接受内联 JSON 或 cwd 内相对路径，支持 `type`、`required`、`properties`、`items`、`enum`、`additionalProperties`、长度与数值范围；不符合时标记 `failureKind: "schema"`。
+
 验收命令：agent frontmatter 可声明 `verify`，子代理正常完成后在相同工作目录执行该命令（默认 5 分钟超时，可用 `verifyTimeoutMs` 调整，最大 15 分钟）。命令只来自 agent 定义，模型无法传入；项目级 agent 的 `verify` 受项目信任确认保护。非 0 退出或超时会把任务判为失败（`failureKind: "acceptance"`），错误文本附带退出码与输出尾部。调用参数 `acceptance: false` 默认无效，只有宿主设置 `PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE=true` 时才允许跳过。验收命令在父进程环境执行，继承完整环境，不受 agent 的 `unsetEnv` 影响；不要把秘密放进任务文本或验收命令，也不要用验收命令做权限隔离。
 
 诊断命令：在 TUI 中执行：
@@ -342,6 +344,7 @@ agent frontmatter 字段见下一节。
 | `writes` | 可选；是否视为写任务；未设置时按 `tools` 含 `edit`/`write` 推断，未声明 `tools` 视为写 |
 | `worktree` | 可选；是否在临时 git worktree 中运行 |
 | `output` | 可选；`json` 时父进程校验最终输出，解析失败标 `failureKind: "schema"` |
+| `outputSchema` | 可选；内联 JSON 或 cwd 相对路径，按 JSON Schema 子集校验输出 |
 | `maxOutputChars` / `maxPreviousChars` | 回传主上下文的压缩上限 |
 
 工具集：`tools` 是启动时传给子进程的允许列表，**不是沙箱**。省略或写 `inherit` 表示继承宿主全部工具（包括扩展工具）；`tools: none` 表示不加载任何工具，适合纯推理/分类。建议按最小权限声明：只读用 `read, grep, find, ls`；需要跑测试再加 `bash`；只有需要改文件的角色才给 `edit, write`。`bash` 仍可执行任意命令，权限边界要靠角色和任务约束。

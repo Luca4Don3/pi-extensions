@@ -39,6 +39,8 @@ export interface AgentConfig {
 	defaultReads?: string[];
 	/** 输出格式要求：json 时父进程会校验最终文本。 */
 	output?: "json";
+	/** 输出 JSON Schema（内联 JSON 或 cwd 相对路径）；存在时隐含 output: json。 */
+	outputSchema?: string;
 	/** 同一 agent 的最大并发数；未设置表示仅受共享池限制。 */
 	maxConcurrency?: number;
 	/** 最大 assistant 轮次；超过后终止，未设置表示不限制。 */
@@ -155,8 +157,13 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 		const timeoutMsRaw = Number(frontmatter.timeoutMs);
 		const timeoutMs = Number.isFinite(timeoutMsRaw) && timeoutMsRaw >= 1000 ? timeoutMsRaw : undefined;
 		const outputRaw = frontmatter.output;
+		const outputSchemaRaw = frontmatter.outputSchema;
+		const outputSchema =
+			typeof outputSchemaRaw === "string" && outputSchemaRaw.trim() ? outputSchemaRaw.trim() : undefined;
 		const output =
-			typeof outputRaw === "string" && outputRaw.trim().toLowerCase() === "json" ? "json" : undefined;
+			outputSchema || (typeof outputRaw === "string" && outputRaw.trim().toLowerCase() === "json")
+				? "json"
+				: undefined;
 		const maxConcurrencyRaw = Number(frontmatter.maxConcurrency);
 		const maxConcurrency =
 			Number.isInteger(maxConcurrencyRaw) && maxConcurrencyRaw > 0 ? maxConcurrencyRaw : undefined;
@@ -195,6 +202,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 			tags,
 			defaultReads,
 			output,
+			outputSchema,
 			maxConcurrency,
 			maxTurns,
 			writes,
