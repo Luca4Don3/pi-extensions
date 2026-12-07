@@ -33,6 +33,8 @@ export interface AgentConfig {
 	unsetEnv?: string[];
 	/** 该 agent 的默认运行超时；调用参数可覆盖。 */
 	timeoutMs?: number;
+	/** 能力标签；用于按 agentTags 选择。 */
+	tags?: string[];
 	/** 输出格式要求：json 时父进程会校验最终文本。 */
 	output?: "json";
 	/** 同一 agent 的最大并发数；未设置表示仅受共享池限制。 */
@@ -158,6 +160,10 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 			Number.isInteger(maxConcurrencyRaw) && maxConcurrencyRaw > 0 ? maxConcurrencyRaw : undefined;
 		const maxTurnsRaw = Number(frontmatter.maxTurns);
 		const maxTurns = Number.isInteger(maxTurnsRaw) && maxTurnsRaw > 0 ? maxTurnsRaw : undefined;
+		const tagsRaw = frontmatter.tags;
+		const tags = tagsRaw
+			? [...new Set(tagsRaw.split(",").map((tag: string) => tag.trim().toLowerCase()).filter(Boolean))]
+			: undefined;
 		const writesRaw = frontmatter.writes;
 		const writesValue = writesRaw === undefined ? undefined : String(writesRaw).trim().toLowerCase();
 		const writes = writesValue === "true" ? true : writesValue === "false" ? false : undefined;
@@ -180,6 +186,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 				Number.isFinite(verifyTimeoutMs) && verifyTimeoutMs >= 1000 ? verifyTimeoutMs : undefined,
 			unsetEnv: unsetEnv.length > 0 ? unsetEnv : undefined,
 			timeoutMs,
+			tags,
 			output,
 			maxConcurrency,
 			maxTurns,
@@ -254,5 +261,27 @@ export function formatAgentList(agents: AgentConfig[], maxItems: number): { text
 	return {
 		text: listed.map((a) => `${a.name} (${a.source}): ${a.description}`).join("; "),
 		remaining,
+	};
+}
+
+export function findUniqueAgentByTags(
+	agents: readonly AgentConfig[],
+	tags: readonly string[],
+): { agent?: AgentConfig; error?: string } {
+	const normalized = [...new Set(tags.map((tag) => tag.trim().toLowerCase()).filter(Boolean))];
+	if (normalized.length === 0) return { error: "agentTags 不能为空。" };
+	const matches = agents.filter((agent) => {
+		const own = new Set((agent.tags ?? []).map((tag) => tag.toLowerCase()));
+		return normalized.every((tag) => own.has(tag));
+	});
+	if (matches.length === 1) return { agent: matches[0] };
+	if (matches.length === 0) {
+		const available = [...new Set(agents.flatMap((agent) => agent.tags ?? []))].sort();
+		return {
+			error: `没有匹配标签 ${normalized.join(", ")} 的 agent。可用标签：${available.join(", ") || "none"}`,
+		};
+	}
+	return {
+		error: `标签 ${normalized.join(", ")} 匹配多个 agent：${matches.map((agent) => agent.name).join(", ")}；请改用 agent 名称。`,
 	};
 }

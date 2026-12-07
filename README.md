@@ -239,7 +239,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 ] }
 ```
 
-其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`maxTurns`、`worktree`、`cwd`、`model`、`thinking`。chain 的每个步骤可设置 `id`，后续步骤用 `{steps.id}` 引用该步输出，不受 `{previous}` 只能取上一步的限制。
+其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`agentTags`（single 模式按能力标签选择）、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`maxTurns`、`worktree`、`cwd`、`model`、`thinking`。chain 的每个步骤可设置 `id`，后续步骤用 `{steps.id}` 引用该步输出，不受 `{previous}` 只能取上一步的限制。
 
 模型与思考等级：`model` 接受 `provider/id`，可带 `:thinking` 后缀，用于覆盖本次调用的模型；`thinking` 按任务指定思考等级，优先于模型后缀。两者都可以放在 single 顶层、`tasks[]` 或 `chain[]` 的每一项里。省略时继承主会话模型，思考等级按角色取保守默认（侦查 `low`，其他 `medium`），且任何取值都不得超过主会话当前等级；越界会在启动子进程前显式失败，不会等到链式执行中途才报错。
 
@@ -337,6 +337,7 @@ agent frontmatter 字段见下一节。
 | `timeoutMs` | 可选；该 agent 的默认运行超时，调用参数可覆盖 |
 | `maxConcurrency` | 可选；同一 agent 的最大并发数，未设置时只受共享池限制 |
 | `maxTurns` | 可选；最大 assistant 轮次，超过后终止；未设置表示不限制 |
+| `tags` | 可选，逗号分隔；能力标签，供 `agentTags` 选择 |
 | `writes` | 可选；是否视为写任务；未设置时按 `tools` 含 `edit`/`write` 推断，未声明 `tools` 视为写 |
 | `worktree` | 可选；是否在临时 git worktree 中运行 |
 | `output` | 可选；`json` 时父进程校验最终输出，解析失败标 `failureKind: "schema"` |
@@ -358,6 +359,8 @@ agent frontmatter 字段见下一节。
 | `researcher` | `web_search, web_fetch, read, grep, find, ls, bash` | 外部资料检索；需要宿主提供 web 工具 |
 
 设置 `PI_SUBAGENT_DISABLE_BUILTINS=true` 可整体禁用内置角色。
+
+内置角色带有 `recon` / `plan` / `implement` / `review` / `advise` / `research` 等标签；single 模式可传 `agentTags: ["read-only"]` 按标签选择，要求所有标签匹配且结果唯一。`agentTags` 与 `agent` 互斥，目前只支持 single。
 
 优先级：`project` > `user` > `builtin`。`agentScope` 的 `user` / `project` 只决定加载哪些用户/项目目录；内置角色在三种 scope 下都会加载。`researcher` 的 web 工具缺失时仍可退回本地读取。
 

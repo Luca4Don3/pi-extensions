@@ -3,6 +3,7 @@ name: worker
 description: 内置实现专家 - 最小必要修改，可在需要时派生只读侦察/审查
 tools: read, grep, find, ls, bash, edit, write, subagent
 allowed_subagents: scout, reviewer
+tags: implement, write, delegate
 maxTurns: 120
 # 取消注释并填入你自己的模型；保持注释则由 subagent 使用宿主默认模型。
 # model: <provider>/<model>:<thinking>

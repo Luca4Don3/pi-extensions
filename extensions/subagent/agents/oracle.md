@@ -4,6 +4,7 @@ description: 第二意见 - 在行动前挑战假设，只读分析，不修改�
 tools: read, grep, find, ls, bash
 # 取消注释并填入你自己的模型；保持注释则由 subagent 使用宿主默认模型。
 # model: <provider>/<model>:<thinking>
+tags: advise, read-only, challenge
 maxTurns: 60
 maxOutputChars: 2400
 maxPreviousChars: 2400
