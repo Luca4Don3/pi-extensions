@@ -338,6 +338,7 @@ agent frontmatter 字段见下一节。
 | `maxConcurrency` | 可选；同一 agent 的最大并发数，未设置时只受共享池限制 |
 | `maxTurns` | 可选；最大 assistant 轮次，超过后终止；未设置表示不限制 |
 | `tags` | 可选，逗号分隔；能力标签，供 `agentTags` 选择 |
+| `defaultReads` | 可选，逗号分隔；启动时预读的文件（相对 cwd），内容注入系统提示 |
 | `writes` | 可选；是否视为写任务；未设置时按 `tools` 含 `edit`/`write` 推断，未声明 `tools` 视为写 |
 | `worktree` | 可选；是否在临时 git worktree 中运行 |
 | `output` | 可选；`json` 时父进程校验最终输出，解析失败标 `failureKind: "schema"` |
@@ -359,6 +360,8 @@ agent frontmatter 字段见下一节。
 | `researcher` | `web_search, web_fetch, read, grep, find, ls, bash` | 外部资料检索；需要宿主提供 web 工具 |
 
 设置 `PI_SUBAGENT_DISABLE_BUILTINS=true` 可整体禁用内置角色。
+
+agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文件；单文件上限 16 KiB、总上限 48 KiB，越界路径会被跳过。
 
 内置角色带有 `recon` / `plan` / `implement` / `review` / `advise` / `research` 等标签；single 模式可传 `agentTags: ["read-only"]` 按标签选择，要求所有标签匹配且结果唯一。`agentTags` 与 `agent` 互斥，目前只支持 single。
 

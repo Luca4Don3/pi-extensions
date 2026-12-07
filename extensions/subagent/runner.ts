@@ -14,6 +14,7 @@ import {
 	parseStructuredOutput,
 } from "./format.js";
 import { buildChildEnvironment, readSubagentDepth } from "./env.js";
+import { readDefaultReads } from "./default-reads.js";
 import { getAgentLimiter, sharedLimiter } from "./limiter.js";
 import { getFinalOutput, hasTextOutput } from "./message-output.js";
 import { LineBuffer, MessageBuffer, TailBuffer, ToolIdBuffer } from "./output-buffer.js";
@@ -237,7 +238,16 @@ async function runSingleAgentUnqueued(
 			}
 		}
 		if (signal?.aborted) throw new Error("Subagent was aborted");
-		const boundedSystemPrompt = `${agent.systemPrompt.trim()}${buildSubagentOutputPolicy(maxOutputChars)}`;
+		const preloaded = agent.defaultReads?.length
+			? await readDefaultReads(effectiveCwd, agent.defaultReads)
+			: undefined;
+		const boundedSystemPrompt = [
+			agent.systemPrompt.trim(),
+			preloaded?.text,
+			buildSubagentOutputPolicy(maxOutputChars),
+		]
+			.filter(Boolean)
+			.join("\n\n");
 		if (boundedSystemPrompt.trim()) {
 			const tmp = await writePromptToTempFile(agent.name, boundedSystemPrompt);
 			tmpPromptDir = tmp.dir;
