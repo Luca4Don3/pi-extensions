@@ -15,6 +15,7 @@ import {
 } from "./format.js";
 import { buildChildEnvironment, readSubagentDepth } from "./env.js";
 import { readDefaultReads } from "./default-reads.js";
+import { loadOutputSchema, validateAgainstSchema } from "./output-schema.js";
 import { getAgentLimiter, sharedLimiter } from "./limiter.js";
 import { getFinalOutput, hasTextOutput } from "./message-output.js";
 import { LineBuffer, MessageBuffer, TailBuffer, ToolIdBuffer } from "./output-buffer.js";
@@ -515,13 +516,27 @@ async function runSingleAgentUnqueued(
 			currentResult.failureKind === undefined &&
 			hasTextOutput(currentResult.messages)
 		) {
+			let parsed: unknown;
 			try {
-				currentResult.structuredOutput = parseStructuredOutput(getFinalOutput(currentResult.messages));
+				parsed = parseStructuredOutput(getFinalOutput(currentResult.messages));
 			} catch (error) {
 				currentResult.failureKind = "schema";
 				currentResult.stopReason = "schema";
 				currentResult.errorMessage = `输出不是合法 JSON：${(error as Error).message}`;
 			}
+			if (currentResult.failureKind === undefined && agent.outputSchema) {
+				try {
+					const schema = await loadOutputSchema(agent.outputSchema, effectiveCwd);
+					const errors = validateAgainstSchema(parsed, schema);
+					if (errors.length > 0) throw new Error(errors.slice(0, 5).join("; "));
+				} catch (error) {
+					currentResult.failureKind = "schema";
+					currentResult.stopReason = "schema";
+					currentResult.errorMessage = `输出不符合 outputSchema：${(error as Error).message}`;
+					parsed = undefined;
+				}
+			}
+			if (currentResult.failureKind === undefined) currentResult.structuredOutput = parsed;
 		}
 		// 验收命令只来自 agent frontmatter；模型只能选择 agent，无法传入命令。
 		const verifyCommand = agent.verify?.trim();
