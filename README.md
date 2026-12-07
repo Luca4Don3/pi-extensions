@@ -239,7 +239,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 ] }
 ```
 
-其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`agentTags`（single 模式按能力标签选择）、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`maxTurns`、`worktree`、`cwd`、`model`、`thinking`。chain 的每个步骤可设置 `id`，后续步骤用 `{steps.id}` 引用该步输出，不受 `{previous}` 只能取上一步的限制。
+其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`agentTags`（single 顶层或每个 task/chain 步骤按能力标签选择）、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`maxTurns`、`worktree`、`cwd`、`model`、`thinking`。chain 的每个步骤可设置 `id`，后续步骤用 `{steps.id}` 引用该步输出，不受 `{previous}` 只能取上一步的限制。
 
 模型与思考等级：`model` 接受 `provider/id`，可带 `:thinking` 后缀，用于覆盖本次调用的模型；`thinking` 按任务指定思考等级，优先于模型后缀。两者都可以放在 single 顶层、`tasks[]` 或 `chain[]` 的每一项里。省略时继承主会话模型，思考等级按角色取保守默认（侦查 `low`，其他 `medium`），且任何取值都不得超过主会话当前等级；越界会在启动子进程前显式失败，不会等到链式执行中途才报错。
 
@@ -363,7 +363,7 @@ agent frontmatter 字段见下一节。
 
 agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文件；单文件上限 16 KiB、总上限 48 KiB，越界路径会被跳过。
 
-内置角色带有 `recon` / `plan` / `implement` / `review` / `advise` / `research` 等标签；single 模式可传 `agentTags: ["read-only"]` 按标签选择，要求所有标签匹配且结果唯一。`agentTags` 与 `agent` 互斥，目前只支持 single。
+内置角色带有 `recon` / `plan` / `implement` / `review` / `advise` / `research` 等标签；single 顶层或 `tasks[]` / `chain[]` 的每一项都可以传 `agentTags`，要求所有标签匹配且结果唯一；`agentTags` 与 `agent` 互斥。
 
 优先级：`project` > `user` > `builtin`。`agentScope` 的 `user` / `project` 只决定加载哪些用户/项目目录；内置角色在三种 scope 下都会加载。`researcher` 的 web 工具缺失时仍可退回本地读取。
 
