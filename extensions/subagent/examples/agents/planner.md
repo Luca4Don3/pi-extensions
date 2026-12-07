@@ -4,6 +4,7 @@ description: 规划专家 - 输出极简可执行计划
 tools: read, grep, find, ls
 # 取消注释并填入你自己的模型；保持注释则由 subagent 使用宿主默认模型。
 # model: <provider>/<model>:<thinking>
+maxTurns: 40
 maxOutputChars: 1000
 maxPreviousChars: 1200
 ---
