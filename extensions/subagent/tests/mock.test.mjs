@@ -16,7 +16,7 @@ import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
 const module_ = await jiti.import(fileURLToPath(new URL("../agents.ts", import.meta.url)));
-const { discoverAgents, formatAgentList } = module_;
+const { discoverAgents, formatAgentList, DISABLE_BUILTINS_ENV } = module_;
 
 function agentMarkdown(name, extraFrontmatter = "") {
 	return `---\nname: ${name}\ndescription: ${name} desc\ntools: read, grep\nmaxOutputChars: 1234\n${extraFrontmatter}---\n\n你是一个测试 agent。\n`;
@@ -301,4 +301,18 @@ test("18. 文档与 schema 都不得把 confirmProjectAgents 宣称为可信授�
 	assert.equal(confirm.type, "boolean");
 	assert.match(confirm.description, /model-controlled|not a trusted authorization/i, "schema 必须说明该参数不是可信授权");
 	assert.match(subagentTool.description, /PI_SUBAGENT_TRUST_PROJECT_AGENTS/, "工具描述必须指向宿主环境授权");
+});
+
+test("7b. 宿主可整体禁用内置角色", () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-subagent-test-"));
+	const previous = process.env[DISABLE_BUILTINS_ENV];
+	process.env[DISABLE_BUILTINS_ENV] = "true";
+	try {
+		const result = discoverAgents(root, "project");
+		assert.deepEqual(result.builtinNames, []);
+		assert.deepEqual(projectOnly(result), []);
+	} finally {
+		if (previous === undefined) delete process.env[DISABLE_BUILTINS_ENV];
+		else process.env[DISABLE_BUILTINS_ENV] = previous;
+	}
 });
