@@ -143,7 +143,7 @@ export function formatDoctorReport(input: DoctorInput): string {
 	if (input.worktrees) {
 		lines.push(
 			input.worktrees.count > 0
-				? `- worktree 残留: ${input.worktrees.count} 个（${input.worktrees.root}）；确认后 git worktree prune`
+				? `- worktree 残留: ${input.worktrees.count} 个（${input.worktrees.root}）；下次派发 worktree 任务时自动清理 clean 残留，dirty 保留`
 				: "- worktree 残留: 无",
 		);
 	}
