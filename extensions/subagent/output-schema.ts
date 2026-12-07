@@ -94,6 +94,11 @@ export async function loadOutputSchema(raw: string, cwd: string): Promise<JsonSc
 	if (file !== root && !file.startsWith(`${root}${path.sep}`)) {
 		throw new Error("outputSchema 路径必须在工作目录内");
 	}
+	const realRoot = await fs.promises.realpath(root).catch(() => root);
+	const realFile = await fs.promises.realpath(file).catch(() => file);
+	if (realFile !== realRoot && !realFile.startsWith(`${realRoot}${path.sep}`)) {
+		throw new Error("outputSchema 路径必须在工作目录内");
+	}
 	const content = await fs.promises.readFile(file, "utf8");
 	const parsed = JSON.parse(content);
 	if (!isObject(parsed)) throw new Error("outputSchema 文件必须是 JSON 对象");

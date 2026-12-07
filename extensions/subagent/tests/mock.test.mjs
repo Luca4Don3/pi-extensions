@@ -316,3 +316,19 @@ test("7b. 宿主可整体禁用内置角色", () => {
 		else process.env[DISABLE_BUILTINS_ENV] = previous;
 	}
 });
+
+test("YAML 数组与内联 outputSchema 解析", () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-subagent-test-"));
+	const dir = join(root, ".pi", "agents");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(
+		join(dir, "array.md"),
+		'---\nname: array\ndescription: array fixture\ntools: [read, grep]\ntags: [Recon, read-only]\ndefaultReads: [README.md, AGENTS.md]\noutputSchema: {"type":"object"}\n---\nbody\n',
+	);
+	const result = discoverAgents(root, "project");
+	const agent = projectOnly(result).find((item) => item.name === "array");
+	assert.deepEqual(agent.tools, ["read", "grep"]);
+	assert.deepEqual(agent.tags, ["recon", "read-only"]);
+	assert.deepEqual(agent.defaultReads, ["README.md", "AGENTS.md"]);
+	assert.equal(agent.outputSchema, '{"type":"object"}');
+});
