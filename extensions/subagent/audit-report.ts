@@ -1,0 +1,131 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { artifactRoot, type AuditRecord } from "./artifact.js";
+
+export interface AuditSummary {
+	days: number;
+	total: number;
+	failures: number;
+	costUsd: number;
+	tokens: number;
+	sessions: number;
+	byAgent: Record<string, number>;
+	byKind: Record<string, number>;
+	recentFailures: AuditRecord[];
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function isAuditFile(name: string): boolean {
+	return /^runs(\.\d+)?\.jsonl$/.test(name);
+}
+
+/** 读取 artifact 根下所有会话的审计记录，按时间窗口过滤。 */
+export async function collectAuditRecords(
+	root = artifactRoot(),
+	days = 7,
+	now = Date.now(),
+): Promise<{ records: AuditRecord[]; sessions: number }> {
+	const cutoff = now - days * DAY_MS;
+	const records: AuditRecord[] = [];
+	let sessions = 0;
+	let entries: fs.Dirent[];
+	try {
+		entries = await fs.promises.readdir(root, { withFileTypes: true });
+	} catch {
+		return { records, sessions };
+	}
+	for (const entry of entries) {
+		if (!entry.isDirectory()) continue;
+		sessions++;
+		const dir = path.join(root, entry.name);
+		let files: string[];
+		try {
+			files = await fs.promises.readdir(dir);
+		} catch {
+			continue;
+		}
+		for (const file of files) {
+			if (!isAuditFile(file)) continue;
+			let content: string;
+			try {
+				content = await fs.promises.readFile(path.join(dir, file), "utf8");
+			} catch {
+				continue;
+			}
+			for (const line of content.split("\n")) {
+				if (!line.trim()) continue;
+				try {
+					const record = JSON.parse(line) as AuditRecord & { ts?: string };
+					const ts = record.ts ? Date.parse(record.ts) : Number.NaN;
+					if (Number.isFinite(ts) && ts >= cutoff) records.push(record);
+				} catch {
+					// 忽略损坏行。
+				}
+			}
+		}
+	}
+	records.sort((a, b) => Date.parse((a as AuditRecord & { ts?: string }).ts ?? "") - Date.parse((b as AuditRecord & { ts?: string }).ts ?? ""));
+	return { records, sessions };
+}
+
+export function summarizeAudit(
+	records: readonly AuditRecord[],
+	options: { days?: number; sessions?: number } = {},
+): AuditSummary {
+	const summary: AuditSummary = {
+		days: options.days ?? 7,
+		total: records.length,
+		failures: 0,
+		costUsd: 0,
+		tokens: 0,
+		sessions: options.sessions ?? 0,
+		byAgent: {},
+		byKind: {},
+		recentFailures: [],
+	};
+	for (const record of records) {
+		summary.costUsd += record.costUsd || 0;
+		summary.tokens += record.tokens || 0;
+		summary.byAgent[record.agent] = (summary.byAgent[record.agent] ?? 0) + 1;
+		if (record.exitCode !== 0 || record.failureKind) {
+			summary.failures++;
+			const kind = record.failureKind || record.stopReason || `exit ${record.exitCode}`;
+			summary.byKind[kind] = (summary.byKind[kind] ?? 0) + 1;
+			summary.recentFailures.push(record);
+		}
+	}
+	summary.recentFailures = summary.recentFailures.slice(-5);
+	return summary;
+}
+
+export function formatAuditSummary(summary: AuditSummary): string {
+	const lines = [`Subagent 审计（最近 ${summary.days} 天）`];
+	if (summary.total === 0) {
+		lines.push("没有审计记录。");
+		return lines.join("\n");
+	}
+	lines.push(
+		`- 调用 ${summary.total} 次，失败 ${summary.failures}，成本 $${summary.costUsd.toFixed(4)}，tokens ${summary.tokens}`,
+	);
+	const agents = Object.entries(summary.byAgent)
+		.sort((a, b) => b[1] - a[1])
+		.map(([name, count]) => `${name} ${count}`)
+		.join(", ");
+	lines.push(`- 按 agent: ${agents}`);
+	if (summary.failures > 0) {
+		const kinds = Object.entries(summary.byKind)
+			.sort((a, b) => b[1] - a[1])
+			.map(([kind, count]) => `${kind} ${count}`)
+			.join(", ");
+		lines.push(`- 失败分类: ${kinds}`);
+		lines.push("最近失败:");
+		for (const failure of summary.recentFailures) {
+			const ts = (failure as AuditRecord & { ts?: string }).ts ?? "?";
+			lines.push(
+				`- ${ts} ${failure.agent} (${failure.failureKind || failure.stopReason || "error"}): ${failure.task.slice(0, 80)}`,
+			);
+		}
+	}
+	return lines.join("\n");
+}

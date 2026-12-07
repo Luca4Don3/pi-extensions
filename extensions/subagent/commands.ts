@@ -2,9 +2,10 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { discoverAgents } from "./agents.js";
 import { ARTIFACT_MAX_AGE_DAYS_ENV, artifactMaxAgeMs, artifactRoot } from "./artifact.js";
 import { MAX_COST_ENV, MAX_TOKENS_ENV, resolveBudget } from "./budget.js";
-import { collectArtifactStats, formatDoctorReport } from "./doctor.js";
+import { collectArtifactStats, collectWorktreeStats, formatDoctorReport } from "./doctor.js";
 import { SKIP_ACCEPTANCE_ENV, readSubagentDepth, resolveMaxDepth } from "./env.js";
 import { MAX_CONCURRENCY_ENV, resolveSharedConcurrency, sharedLimiter } from "./limiter.js";
+import { collectAuditRecords, formatAuditSummary, summarizeAudit } from "./audit-report.js";
 import { lintAgents } from "./lint.js";
 import { checkModel } from "./model-check.js";
 import { MODEL_SCOPE_ENV, resolveModelScope } from "./model-scope.js";
@@ -46,6 +47,8 @@ export function registerDoctorCommand(pi: ExtensionAPI): void {
 				artifacts: await collectArtifactStats(artifactRoot()),
 				issues,
 				conflicts: discovery.conflicts,
+				builtinNames: discovery.builtinNames,
+				worktrees: await collectWorktreeStats(),
 				environment: [
 					{
 						key: MAX_CONCURRENCY_ENV,
@@ -80,6 +83,18 @@ export function registerDoctorCommand(pi: ExtensionAPI): void {
 				],
 			});
 			ctx.ui.notify(report, "info");
+		},
+	});
+}
+
+export function registerAuditCommand(pi: ExtensionAPI): void {
+	pi.registerCommand("subagent-audit", {
+		description: "汇总最近 N 天的 subagent 审计记录（默认 7 天）",
+		handler: async (args, ctx) => {
+			const parsed = Number.parseInt(args.trim(), 10);
+			const days = Math.max(1, Math.min(90, Number.isFinite(parsed) ? parsed : 7));
+			const { records, sessions } = await collectAuditRecords(artifactRoot(), days);
+			ctx.ui.notify(formatAuditSummary(summarizeAudit(records, { days, sessions })), "info");
 		},
 	});
 }

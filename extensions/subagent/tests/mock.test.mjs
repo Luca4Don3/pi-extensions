@@ -113,6 +113,7 @@ test("6b. 内置角色始终存在且工具链可用", () => {
 		builtin.map((agent) => agent.name).sort(),
 		["oracle", "planner", "researcher", "reviewer", "scout", "worker"],
 	);
+	assert.deepEqual(result.builtinNames.sort(), builtin.map((agent) => agent.name).sort());
 	const worker = builtin.find((agent) => agent.name === "worker");
 	assert.ok(worker.tools?.includes("edit"));
 	assert.ok(worker.tools?.includes("subagent"));

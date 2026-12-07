@@ -25,7 +25,7 @@ pi-extensions/
 │   │   ├── execute.ts            # 单/并行/链调度
 │   │   ├── runner.ts             # 子进程启动、超时、落盘、审计
 │   │   ├── render.ts             # TUI 渲染
-│   │   ├── commands.ts           # /subagent-doctor
+│   │   ├── commands.ts           # /subagent-doctor、/subagent-audit
 │   │   ├── params.ts             # 工具参数 schema
 │   │   ├── types.ts              # 共享类型
 │   │   ├── constants.ts          # 固定上限
@@ -42,6 +42,7 @@ pi-extensions/
 │   │   ├── lint.ts               # agent 静态检查
 │   │   ├── model-check.ts        # 模型存在性
 │   │   ├── model-scope.ts        # 模型作用域
+│   │   ├── audit-report.ts        # 审计聚合
 │   │   ├── agents.ts             # agent 发现
 │   │   ├── model-config.ts       # 模型与思考等级
 │   │   ├── concurrency.ts        # limiter 基础
@@ -260,7 +261,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 超时与空回答：每次调用默认 30 分钟超时，可用 `timeoutMs` 覆盖（范围 1 秒到 60 分钟，所有模式共用）；chain 另有一条整链总时限，默认 60 分钟，可用 `chainTimeoutMs` 覆盖（范围 1 秒到 4 小时），每步实际超时取两者较小值。超时会依次发送 SIGTERM/SIGKILL，并以退出码 124、`stopReason: "timeout"` 判为失败。子进程正常退出但没有任何文本输出时同样判为失败（`stopReason: "empty"`），避免空回答被当成完成；只有思考块或工具调用的回答不算输出。
 
-并发与结果落盘：所有 subagent 调用共享一个进程级 FIFO 并发池，默认 4 个名额，可用 `PI_SUBAGENT_MAX_CONCURRENCY` 调整（1–16，未设置或非法值回退默认）。多个 parallel 批次同时发起时，超出名额的任务排队，不会无限拉起子进程。单条结果超过 20 KiB 时，完整输出会写入系统临时目录下的 `pi-subagent-outputs/<session-id>/`，模型只接收截断摘要与文件路径；成功与失败结果都会落盘，文件头部记录 `status`。文件上限 1 MiB，超出部分截断并标记。落盘失败不影响任务结果。扩展启动时会清理超过 `PI_SUBAGENT_ARTIFACT_MAX_AGE_DAYS`（默认 7）天的旧文件并删除变空的会话目录；落盘根目录可用 `PI_SUBAGENT_ARTIFACT_DIR` 覆盖。每次任务结束还会向同一会话目录的 `runs.jsonl` 追加一行审计记录（agent、task、exitCode、failureKind、tokens、cost、duration、artifactPath）；文件超过 1 MiB 时轮转为 `runs.1.jsonl`；设置 `PI_SUBAGENT_AUDIT=off` 可关闭审计。task 只保留前 200 字符，可能包含敏感信息；文件权限为 0600，但不要依赖它隔离秘密。
+并发与结果落盘：所有 subagent 调用共享一个进程级 FIFO 并发池，默认 4 个名额，可用 `PI_SUBAGENT_MAX_CONCURRENCY` 调整（1–16，未设置或非法值回退默认）。多个 parallel 批次同时发起时，超出名额的任务排队，不会无限拉起子进程。单条结果超过 20 KiB 时，完整输出会写入系统临时目录下的 `pi-subagent-outputs/<session-id>/`，模型只接收截断摘要与文件路径；成功与失败结果都会落盘，文件头部记录 `status`。文件上限 1 MiB，超出部分截断并标记。落盘失败不影响任务结果。扩展启动时会清理超过 `PI_SUBAGENT_ARTIFACT_MAX_AGE_DAYS`（默认 7）天的旧文件并删除变空的会话目录；落盘根目录可用 `PI_SUBAGENT_ARTIFACT_DIR` 覆盖。每次任务结束还会向同一会话目录的 `runs.jsonl` 追加一行审计记录（agent、task、exitCode、failureKind、tokens、cost、duration、artifactPath、maxTurns、worktreeBranch、acceptance、structured）；文件超过 1 MiB 时轮转为 `runs.1.jsonl`；设置 `PI_SUBAGENT_AUDIT=off` 可关闭审计。task 只保留前 200 字符，可能包含敏感信息；文件权限为 0600，但不要依赖它隔离秘密。
 
 进度更新：每个子代理的流式进度最多 10 次/秒；首次立即发送，中间更新合并，完成、失败或取消时强制刷新最终状态，避免快速事件流放大 TUI 重渲染。
 
@@ -284,7 +285,10 @@ worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree:
 
 验收命令：agent frontmatter 可声明 `verify`，子代理正常完成后在相同工作目录执行该命令（默认 5 分钟超时，可用 `verifyTimeoutMs` 调整，最大 15 分钟）。命令只来自 agent 定义，模型无法传入；项目级 agent 的 `verify` 受项目信任确认保护。非 0 退出或超时会把任务判为失败（`failureKind: "acceptance"`），错误文本附带退出码与输出尾部。调用参数 `acceptance: false` 默认无效，只有宿主设置 `PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE=true` 时才允许跳过。验收命令在父进程环境执行，继承完整环境，不受 agent 的 `unsetEnv` 影响；不要把秘密放进任务文本或验收命令，也不要用验收命令做权限隔离。
 
-诊断命令：在 TUI 中执行 `/subagent-doctor`，查看 agent 数量与来源、并发池状态、嵌套深度、落盘目录与文件统计，以及静态配置检查（未知工具、无效的 `allowed_subagents`、不可用模型等）。
+诊断命令：在 TUI 中执行：
+
+- `/subagent-doctor`：agent 数量与来源、内置覆盖、并发池、嵌套深度、worktree 残留、落盘目录与文件统计、静态配置检查
+- `/subagent-audit [days]`：汇总最近 N 天（默认 7）的调用次数、失败分类、成本/tokens 与最近失败样本
 
 最终摘要、结果详情和链式上下文合并最后一条含文本的助手消息中的全部合法文本块，忽略思考及工具调用块，再按输出长度限制压缩。
 
@@ -557,7 +561,13 @@ for p in pi-ai pi-agent-core pi-tui; do
 done
 ```
 
-持续集成（CI）在 Node.js 22、23 与 24 上执行，Pi 使用最新稳定版（`@latest`）以追踪上游 API 变化。Node 20 与 21 不在支持范围：pi 1.4.0 要求 Node >=22.19.0，旧版 `0.74.2` 虽支持 Node 20，但扩展使用的 `ctx.thinkingLevel`、`pi.getThinkingLevel()` 等 API 不在该版本中。类型检查覆盖扩展源码，测试及示例目录不纳入编译检查；测试由 `npm test` 单独执行。持续集成成功不代表真实网络冒烟或安全审计已通过。
+持续集成（CI）在 Node.js 22、23 与 24 上执行，Pi 使用最新稳定版（`@latest`）以追踪上游 API 变化。Node 20 与 21 不在支持范围：pi 1.4.0 要求 Node >=22.19.0，旧版 `0.74.2` 虽支持 Node 20，但扩展使用的 `ctx.thinkingLevel`、`pi.getThinkingLevel()` 等 API 不在该版本中。类型检查覆盖扩展源码，测试及示例目录不纳入编译检查；测试由 `npm test` 单独执行。持续集成成功不代表真实网络冒烟或安全审计已通过。需要真实 `pi` 子进程冒烟时，手动运行：
+
+```bash
+PI_SUBAGENT_REAL_SMOKE=1 npm test
+```
+
+该用例默认跳过，需要当前环境已配置 `PI_PROVIDER` / `PI_MODEL`。
 
 本地执行 `npm run typecheck` 前，需安装并链接与工作流一致的 `typescript@5.9.3` 和 `@types/node@22.19.19`：
 

@@ -14,7 +14,7 @@ pi 工具调用
   → 返回压缩摘要与工具详情
 ```
 
-`/subagent-doctor` 走独立路径：发现 agent、检查定义与模型、汇总并发/嵌套/落盘/环境状态。
+`/subagent-doctor` 走独立路径：发现 agent、检查定义与模型、汇总并发/嵌套/落盘/worktree/环境状态。`/subagent-audit [days]` 汇总最近 N 天的审计记录。
 
 ## 模块职责
 
@@ -24,7 +24,7 @@ pi 工具调用
 | `execute.ts` | 单/并行/链调度、参数校验、预算与作用域 |
 | `runner.ts` | 子进程启动、超时、进度节流、验收、落盘、审计 |
 | `render.ts` | `renderCall` / `renderResult` |
-| `commands.ts` | `/subagent-doctor` |
+| `commands.ts` | `/subagent-doctor`、`/subagent-audit` |
 | `params.ts` | 工具参数 schema 与类型 |
 | `types.ts` | `SingleResult`、`FailureKind`、`RunControls` 等 |
 | `format.ts` | 输出压缩、格式化、artifact/worktree 提示 |
@@ -36,7 +36,8 @@ pi 工具调用
 | `artifact.ts` | 结果落盘、审计轮转、清理 |
 | `budget.ts` | 单次调用成本/用量预算 |
 | `chain.ts` | 链式占位符与校验 |
-| `doctor.ts` | 诊断报告格式化 |
+| `doctor.ts` | 诊断报告格式化、worktree 残留统计 |
+| `audit-report.ts` | 审计读取、聚合与报告 |
 | `lint.ts` | agent 静态检查 |
 | `model-check.ts` | 模型存在性/歧义校验 |
 | `model-scope.ts` | 模型作用域 |
