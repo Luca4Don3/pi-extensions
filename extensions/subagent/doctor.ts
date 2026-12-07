@@ -57,6 +57,10 @@ export interface DoctorInput {
 	builtinNames?: string[];
 	/** worktree 残留统计。 */
 	worktrees?: WorktreeStats;
+	/** 标签汇总。 */
+	tagSummary?: { tag: string; agents: string[] }[];
+	/** 未声明 tags 的 agent。 */
+	untaggedAgents?: string[];
 }
 
 function formatBytes(bytes: number): string {
@@ -162,6 +166,15 @@ export function formatDoctorReport(input: DoctorInput): string {
 		for (const conflict of input.conflicts) {
 			lines.push(`- ${conflict.name}: ${conflict.winnerSource} 覆盖 ${conflict.overriddenSource}`);
 		}
+	}
+	if (input.tagSummary?.length) {
+		lines.push("", "标签:");
+		for (const { tag, agents } of input.tagSummary) {
+			lines.push(`- ${tag}: ${agents.length}（${agents.join(", ")}）${agents.length > 1 ? " · agentTags 会歧义" : ""}`);
+		}
+	}
+	if (input.untaggedAgents?.length) {
+		lines.push("", `无标签: ${input.untaggedAgents.join(", ")}`);
 	}
 	if (input.environment?.length) {
 		lines.push("", "环境:");

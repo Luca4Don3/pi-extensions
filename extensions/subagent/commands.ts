@@ -23,6 +23,18 @@ export function registerDoctorCommand(pi: ExtensionAPI): void {
 				ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
 			);
 			const auditMaxAgeDays = Math.round(artifactMaxAgeMs() / 86400000);
+			const tagMap = new Map<string, string[]>();
+			for (const agent of discovery.agents) {
+				for (const tag of agent.tags ?? []) {
+					const list = tagMap.get(tag) ?? [];
+					list.push(agent.name);
+					tagMap.set(tag, list);
+				}
+			}
+			const tagSummary = [...tagMap.entries()]
+				.map(([tag, names]) => ({ tag, agents: names.sort() }))
+				.sort((a, b) => b.agents.length - a.agents.length || a.tag.localeCompare(b.tag));
+			const untaggedAgents = discovery.agents.filter((agent) => !agent.tags?.length).map((agent) => agent.name);
 			const registryModels = ctx.modelRegistry?.getAll?.() ?? [];
 			const candidates = registryModels.map((model) => ({ provider: model.provider, id: model.id }));
 			if (candidates.length > 0) {
@@ -49,6 +61,8 @@ export function registerDoctorCommand(pi: ExtensionAPI): void {
 				conflicts: discovery.conflicts,
 				builtinNames: discovery.builtinNames,
 				worktrees: await collectWorktreeStats(),
+				tagSummary,
+				untaggedAgents,
 				environment: [
 					{
 						key: MAX_CONCURRENCY_ENV,

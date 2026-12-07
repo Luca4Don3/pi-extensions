@@ -289,7 +289,7 @@ worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree:
 
 诊断命令：在 TUI 中执行：
 
-- `/subagent-doctor`：agent 数量与来源、内置覆盖、并发池、嵌套深度、worktree 残留、落盘目录与文件统计、静态配置检查
+- `/subagent-doctor`：agent 数量与来源、内置覆盖、标签汇总（重复标签会标记 `agentTags` 歧义）、无标签角色、并发池、嵌套深度、worktree 残留、落盘统计、静态配置检查
 - `/subagent-audit [days]`：汇总最近 N 天（默认 7）的调用次数、失败分类、按天趋势、成本/tokens 与最近失败样本
 
 最终摘要、结果详情和链式上下文合并最后一条含文本的助手消息中的全部合法文本块，忽略思考及工具调用块，再按输出长度限制压缩。

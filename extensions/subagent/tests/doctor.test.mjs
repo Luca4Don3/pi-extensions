@@ -127,3 +127,27 @@ test("doctor 标注覆盖 builtin 并显示 worktree 残留", async () => {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("doctor 显示标签汇总与无标签 agent", () => {
+	const report = formatDoctorReport({
+		cwd: "/repo",
+		agents: [
+			{ name: "scout", description: "d", source: "user", filePath: "/x", systemPrompt: "", tags: ["recon", "read-only"] },
+			{ name: "reviewer", description: "d", source: "user", filePath: "/y", systemPrompt: "", tags: ["read-only"] },
+			{ name: "coder", description: "d", source: "user", filePath: "/z", systemPrompt: "" },
+		],
+		projectAgentsDir: null,
+		maxConcurrency: { raw: undefined, effective: 4, active: 0, queued: 0 },
+		depth: { current: 0, max: 2 },
+		artifacts: { root: "/tmp/x", sessions: 0, files: 0, bytes: 0 },
+		tagSummary: [
+			{ tag: "read-only", agents: ["reviewer", "scout"] },
+			{ tag: "recon", agents: ["scout"] },
+		],
+		untaggedAgents: ["coder"],
+	});
+	assert.match(report, /标签:/);
+	assert.match(report, /read-only: 2（reviewer, scout）.*agentTags 会歧义/);
+	assert.match(report, /recon: 1（scout）/);
+	assert.match(report, /无标签: coder/);
+});
