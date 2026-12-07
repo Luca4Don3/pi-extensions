@@ -67,7 +67,7 @@ pi 工具调用
 
 1. **per-agent limiter**：同一 agent 的 `maxConcurrency`
 2. **共享 limiter**：`PI_SUBAGENT_MAX_CONCURRENCY`，默认 4
-3. **写锁**：只读任务不取；写任务在同一仓库内串行，进程内 limiter + 跨进程文件锁。写任务按 `tools` 含 `edit`/`write` 推断，`bash` 写操作不参与推断，需要显式 `writes: true`
+3. **写锁**：只读任务不取；写任务在同一仓库内串行，进程内 limiter + 跨进程文件锁。写任务按 `tools` 含 `edit`/`write` 推断，`bash` 写操作不参与推断，需要显式 `writes: true`。本机存活进程的锁不会因持锁时间长被抢；仅 PID 不存在或跨主机超时清理
 4. **worktree**：独立工作树，跳过写锁
 
 获取顺序：写锁 → per-agent → 共享池。排队期间取消会立即退出。

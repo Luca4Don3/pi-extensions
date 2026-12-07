@@ -265,7 +265,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 进度更新：每个子代理的流式进度最多 10 次/秒；首次立即发送，中间更新合并，完成、失败或取消时强制刷新最终状态，避免快速事件流放大 TUI 重渲染。
 
-并行写入：只读任务可以并行；写任务（`writes: true`，或 `tools` 含 `edit`/`write`，或未声明 `tools`）在同一仓库内串行，避免互相覆盖、git 索引锁与测试干扰。仓库键向上查找最近的 `.git`，子目录共用同一把锁；只读角色应显式声明不含 `edit`/`write` 的 `tools`，或写 `writes: false`。写锁同时覆盖同一台机器上的多个 Pi 进程：锁文件位于系统临时目录的 `pi-subagent-locks/`，按 PID 或 30 分钟超时清理 stale 锁。写任务排队时工具状态显示「等待写锁：同仓库写任务串行」，避免看起来卡住。不同机器之间不做协调，需要跨机器隔离时使用独立 clone 或 worktree。
+并行写入：只读任务可以并行；写任务（`writes: true`，或 `tools` 含 `edit`/`write`，或未声明 `tools`）在同一仓库内串行，避免互相覆盖、git 索引锁与测试干扰。仓库键向上查找最近的 `.git`，子目录共用同一把锁；只读角色应显式声明不含 `edit`/`write` 的 `tools`，或写 `writes: false`。写锁同时覆盖同一台机器上的多个 Pi 进程：锁文件位于系统临时目录的 `pi-subagent-locks/`，本机按 PID 判断存活进程，跨主机或损坏文件按 30 分钟超时清理 stale 锁。写任务排队时工具状态显示「等待写锁：同仓库写任务串行」，避免看起来卡住。不同机器之间不做协调，需要跨机器隔离时使用独立 clone 或 worktree。
 
 注意：写任务推断只看 `tools` 是否含 `edit`/`write`；`bash` 也能写文件（重定向、`sed -i` 等），但不会被识别为写任务。只读角色若保留 `bash`，需要显式 `writes: true` 才能让写锁覆盖，或避免用 `bash` 做写操作。
 
