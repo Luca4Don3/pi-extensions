@@ -11,6 +11,7 @@ export interface AuditSummary {
 	sessions: number;
 	byAgent: Record<string, number>;
 	byKind: Record<string, number>;
+	byDay: Record<string, { total: number; failures: number; costUsd: number; tokens: number }>;
 	recentFailures: AuditRecord[];
 }
 
@@ -82,14 +83,23 @@ export function summarizeAudit(
 		sessions: options.sessions ?? 0,
 		byAgent: {},
 		byKind: {},
+		byDay: {},
 		recentFailures: [],
 	};
 	for (const record of records) {
 		summary.costUsd += record.costUsd || 0;
 		summary.tokens += record.tokens || 0;
 		summary.byAgent[record.agent] = (summary.byAgent[record.agent] ?? 0) + 1;
+		const day = ((record as AuditRecord & { ts?: string }).ts ?? "unknown").slice(0, 10);
+		const daily = (summary.byDay[day] ??= { total: 0, failures: 0, costUsd: 0, tokens: 0 });
+		daily.total++;
+		daily.costUsd += record.costUsd || 0;
+		daily.tokens += record.tokens || 0;
 		if (record.exitCode !== 0 || record.failureKind) {
 			summary.failures++;
+			const day = ((record as AuditRecord & { ts?: string }).ts ?? "unknown").slice(0, 10);
+			const daily = (summary.byDay[day] ??= { total: 0, failures: 0, costUsd: 0, tokens: 0 });
+			daily.failures++;
 			const kind = record.failureKind || record.stopReason || `exit ${record.exitCode}`;
 			summary.byKind[kind] = (summary.byKind[kind] ?? 0) + 1;
 			summary.recentFailures.push(record);
@@ -113,6 +123,17 @@ export function formatAuditSummary(summary: AuditSummary): string {
 		.map(([name, count]) => `${name} ${count}`)
 		.join(", ");
 	lines.push(`- 按 agent: ${agents}`);
+	const days = Object.entries(summary.byDay).sort(([a], [b]) => a.localeCompare(b));
+	if (days.length > 0) {
+		lines.push(
+			`- 按天: ${days
+				.map(
+					([day, stat]) =>
+						`${day.slice(5)} ${stat.total}${stat.failures ? `/${stat.failures} 失败` : ""} $${stat.costUsd.toFixed(4)}`,
+				)
+				.join("; ")}`,
+		);
+	}
 	if (summary.failures > 0) {
 		const kinds = Object.entries(summary.byKind)
 			.sort((a, b) => b[1] - a[1])

@@ -47,10 +47,13 @@ test("汇总失败、成本与分类", () => {
 	assert.ok(Math.abs(summary.costUsd - 0.004) < 1e-9);
 	assert.deepEqual(summary.byAgent, { scout: 1, worker: 2 });
 	assert.deepEqual(summary.byKind, { timeout: 1 });
+	assert.equal(summary.byDay[recent.slice(0, 10)].total, 3);
+	assert.equal(summary.byDay[recent.slice(0, 10)].failures, 1);
 	const text = formatAuditSummary(summary);
 	assert.match(text, /最近 7 天/);
 	assert.match(text, /失败 1/);
 	assert.match(text, /timeout/);
+	assert.match(text, /按天:/);
 });
 
 test("空审计输出明确提示", () => {
