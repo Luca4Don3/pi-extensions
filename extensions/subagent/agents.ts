@@ -35,6 +35,8 @@ export interface AgentConfig {
 	timeoutMs?: number;
 	/** 能力标签；用于按 agentTags 选择。 */
 	tags?: string[];
+	/** 启动时预读的文件（相对 cwd），内容注入系统提示。 */
+	defaultReads?: string[];
 	/** 输出格式要求：json 时父进程会校验最终文本。 */
 	output?: "json";
 	/** 同一 agent 的最大并发数；未设置表示仅受共享池限制。 */
@@ -164,6 +166,10 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 		const tags = tagsRaw
 			? [...new Set(tagsRaw.split(",").map((tag: string) => tag.trim().toLowerCase()).filter(Boolean))]
 			: undefined;
+		const defaultReadsRaw = frontmatter.defaultReads;
+		const defaultReads = defaultReadsRaw
+			? defaultReadsRaw.split(",").map((file: string) => file.trim()).filter(Boolean)
+			: undefined;
 		const writesRaw = frontmatter.writes;
 		const writesValue = writesRaw === undefined ? undefined : String(writesRaw).trim().toLowerCase();
 		const writes = writesValue === "true" ? true : writesValue === "false" ? false : undefined;
@@ -187,6 +193,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 			unsetEnv: unsetEnv.length > 0 ? unsetEnv : undefined,
 			timeoutMs,
 			tags,
+			defaultReads,
 			output,
 			maxConcurrency,
 			maxTurns,

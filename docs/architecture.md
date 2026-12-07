@@ -27,6 +27,7 @@ pi 工具调用
 | `commands.ts` | `/subagent-doctor`、`/subagent-audit` |
 | `params.ts` | 工具参数 schema 与类型 |
 | `types.ts` | `SingleResult`、`FailureKind`、`RunControls` 等 |
+| `default-reads.ts` | agent 预读文件与大小限制 |
 | `format.ts` | 输出压缩、格式化、artifact/worktree 提示 |
 | `env.ts` | 深度、白名单、信任环境变量 |
 | `limiter.ts` | 共享池与 per-agent 并发池 |
@@ -79,7 +80,7 @@ pi 工具调用
 3. 校验模型作用域、模型存在性、预算
 4. 获取写锁，或创建 worktree
 5. 启动 `pi --mode json` 子进程，任务经 stdin 传入
-6. 解析事件流，进度最多 10 次/秒
+6. 预读 defaultReads 并注入系统提示；解析事件流，进度最多 10 次/秒
 7. 空输出、`output: json`、验收命令
 8. 大输出落盘，追加审计记录
 9. worktree 提交到分支或清理
