@@ -2,6 +2,7 @@
 name: coder
 description: 按授权范围完成最小必要改动并提供可复核的验证结果
 tools: read, grep, find, ls, bash, edit, write
+codemode: true
 maxTurns: 120
 verify: npm run typecheck && npm test
 maxOutputChars: 3000

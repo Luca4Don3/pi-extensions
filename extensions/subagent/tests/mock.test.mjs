@@ -332,3 +332,14 @@ test("YAML 数组与内联 outputSchema 解析", () => {
 	assert.deepEqual(agent.defaultReads, ["README.md", "AGENTS.md"]);
 	assert.equal(agent.outputSchema, '{"type":"object"}');
 });
+
+test("内置角色 codemode 默认策略", () => {
+	const result = discoverAgents(tmpdir(), "project");
+	const builtin = (name) => result.agents.find((agent) => agent.name === name && agent.source === "builtin");
+	for (const name of ["scout", "reviewer", "worker", "researcher"]) {
+		assert.equal(builtin(name)?.codemode, true, `${name} 应默认启用 codemode`);
+	}
+	for (const name of ["planner", "oracle"]) {
+		assert.equal(builtin(name)?.codemode, undefined, `${name} 不应默认启用 codemode`);
+	}
+});

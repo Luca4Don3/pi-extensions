@@ -202,7 +202,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 - **主版本**（MAJOR）只在存在不兼容变更时递增；`0.x` 阶段仍可能调整内部接口，但对外工具参数保持稳定。
 - 发布候选版使用 `-rc.N`（如 `0.9.0-rc.1`），不再使用 `-beta.N`。
 - 根 `package.json` 的版本是集合版本，与各子包版本相互独立：根版本表示仓库整体发布，子包版本记录各插件自身的变更。具体版本号以各目录的 `package.json` 为准。
-- `subagent` 自 `1.0.0` 起视为稳定基线：工具参数、agent frontmatter 字段与环境变量保持向后兼容；破坏性变更需要 `2.0.0`。根包仍按集合版本以 `0.x` 演进。
+- `subagent` 自 `1.0.0` 起视为稳定基线：工具参数、agent frontmatter 字段与环境变量保持向后兼容；破坏性变更需要 `2.0.0`。`2.0.0` 收紧了 codemode 继承：父会话启用的 codemode 不再隐式传入子代理，需要角色或调用显式启用。根包仍按集合版本以 `0.x` 演进。
 
 最低支持 Pi 1.1.0，CI 使用最新稳定版（`@latest`）。Node 侧要求 `>=22.19.0`（pi 1.4.0 的 engines 下限），因此 Node 20 / 21 不在支持范围，Node 22 / 24 为 LTS，Node 23 仅作非 LTS 回归。
 
@@ -239,7 +239,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 ] }
 ```
 
-其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`agentTags`（single 顶层或每个 task/chain 步骤按能力标签选择）、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`maxTurns`、`worktree`、`cwd`、`model`、`thinking`。chain 的每个步骤可设置 `id`，后续步骤用 `{steps.id}` 引用该步输出，不受 `{previous}` 只能取上一步的限制。
+其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`agentTags`（single 顶层或每个 task/chain 步骤按能力标签选择）、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`maxTurns`、`codemode`、`worktree`、`cwd`、`model`、`thinking`。`codemode` 可放在 single 顶层或每个 task/chain 步骤，覆盖 agent 默认值。chain 的每个步骤可设置 `id`，后续步骤用 `{steps.id}` 引用该步输出，不受 `{previous}` 只能取上一步的限制。
 
 模型与思考等级：`model` 接受 `provider/id`，可带 `:thinking` 后缀，用于覆盖本次调用的模型；`thinking` 按任务指定思考等级，优先于模型后缀。两者都可以放在 single 顶层、`tasks[]` 或 `chain[]` 的每一项里。省略时继承主会话模型，思考等级按角色取保守默认（侦查 `low`，其他 `medium`），且任何取值都不得超过主会话当前等级；越界会在启动子进程前显式失败，不会等到链式执行中途才报错。
 
@@ -289,7 +289,7 @@ worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree:
 
 诊断命令：在 TUI 中执行：
 
-- `/subagent-doctor`：agent 数量与来源、内置覆盖、标签汇总（重复标签会标记 `agentTags` 歧义）、无标签角色、并发池、嵌套深度、worktree 残留、落盘统计、静态配置检查
+- `/subagent-doctor`：agent 数量与来源、内置覆盖、标签汇总（重复标签会标记 `agentTags` 歧义）、无标签角色、codemode 状态、并发池、嵌套深度、worktree 残留、落盘统计、静态配置检查
 - `/subagent-audit [days]`：汇总最近 N 天（默认 7）的调用次数、失败分类、按天趋势、成本/tokens 与最近失败样本
 
 最终摘要、结果详情和链式上下文合并最后一条含文本的助手消息中的全部合法文本块，忽略思考及工具调用块，再按输出长度限制压缩。
@@ -327,7 +327,7 @@ agent frontmatter 字段见下一节。
 | 字段 | 说明 |
 | --- | --- |
 | `name` / `description` | 必填，供模型选择 |
-| `tools` | 工具白名单；`none` 表示无工具，`inherit` 或省略表示继承宿主全部工具 |
+| `tools` | 工具白名单；`none` 表示无工具，`inherit` 或省略表示继承宿主默认工具（**不含 codemode**） |
 | `allowed_subagents` | 可选，逗号分隔；限定该 agent 能派发的子代理角色 |
 | `verify` | 可选；子代理成功后执行的验收命令，在父进程环境执行，失败判任务失败 |
 | `verifyTimeoutMs` | 可选；验收命令超时毫秒数，默认 5 分钟，最大 15 分钟 |
@@ -343,11 +343,18 @@ agent frontmatter 字段见下一节。
 | `defaultReads` | 可选，逗号分隔；启动时预读的文件（相对 cwd），内容注入系统提示 |
 | `writes` | 可选；是否视为写任务；未设置时按 `tools` 含 `edit`/`write` 推断，未声明 `tools` 视为写 |
 | `worktree` | 可选；是否在临时 git worktree 中运行 |
+| `codemode` | 可选；`true` 默认启用 codemode，省略或 `false` 关闭；不会从父会话继承 |
 | `output` | 可选；`json` 时父进程校验最终输出，解析失败标 `failureKind: "schema"` |
 | `outputSchema` | 可选；内联 JSON 或 cwd 相对路径，按 JSON Schema 子集校验输出 |
 | `maxOutputChars` / `maxPreviousChars` | 回传主上下文的压缩上限 |
 
-工具集：`tools` 是启动时传给子进程的允许列表，**不是沙箱**。省略或写 `inherit` 表示继承宿主全部工具（包括扩展工具）；`tools: none` 表示不加载任何工具，适合纯推理/分类。建议按最小权限声明：只读用 `read, grep, find, ls`；需要跑测试再加 `bash`；只有需要改文件的角色才给 `edit, write`。`bash` 仍可执行任意命令，权限边界要靠角色和任务约束。
+工具集：`tools` 是启动时传给子进程的允许列表，**不是沙箱**。省略或写 `inherit` 表示继承宿主默认工具（包括扩展工具），但 **codemode 不在此列**：父会话启用了 codemode 不代表子代理会继承。只有以下三种方式会启用 codemode：
+
+1. agent frontmatter `codemode: true`
+2. `tools` 显式包含 `codemode`
+3. 调用参数 `codemode: true`（single 顶层或每个 task/chain 步骤）
+
+未启用时，runner 会传 `--exclude-tools codemode`，覆盖 `settings.json` 的 `+codemode` 以及 MCP 的自动激活。`tools: none` 优先于 `codemode: true`，没有工具时不会启用 codemode。建议按最小权限声明：只读用 `read, grep, find, ls`；需要跑测试再加 `bash`；只有需要改文件的角色才给 `edit, write`。`bash` 仍可执行任意命令，权限边界要靠角色和任务约束。
 
 资源继承：子进程默认读取项目/全局 `AGENTS.md`、加载宿主扩展，但不加载技能。可按 agent 调整：`inheritContextFiles: false` 隔离写给主代理的项目规则，适合纯侦查/分类；`skills: inherit` 让研究型 agent 使用宿主技能；`extensions: none` 减少启动开销与工具面，但 `tools` 含 `subagent` 时会忽略（否则嵌套不可用）；未声明 `tools` 时仍会禁用扩展，嵌套不可用。
 
@@ -362,7 +369,7 @@ agent frontmatter 字段见下一节。
 | `oracle` | `read, grep, find, ls, bash` | 行动前第二意见，只读 |
 | `researcher` | `web_search, web_fetch, read, grep, find, ls, bash` | 外部资料检索；需要宿主提供 web 工具 |
 
-设置 `PI_SUBAGENT_DISABLE_BUILTINS=true` 可整体禁用内置角色。
+内置的 `scout` / `reviewer` / `worker` / `researcher` 默认 `codemode: true`；`planner` / `oracle` 默认关闭，可在需要时通过调用参数 `codemode: true` 临时启用。设置 `PI_SUBAGENT_DISABLE_BUILTINS=true` 可整体禁用内置角色。
 
 agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文件；单文件上限 16 KiB、总上限 48 KiB，越界路径会被跳过。
 

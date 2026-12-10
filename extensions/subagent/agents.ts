@@ -49,6 +49,8 @@ export interface AgentConfig {
 	writes?: boolean;
 	/** 是否在临时 git worktree 中运行。 */
 	worktree?: boolean;
+	/** 是否默认启用 codemode；未声明时关闭，且不继承父进程。 */
+	codemode?: boolean;
 	/** 是否继承项目/全局 AGENTS.md；false 时传 --no-context-files。 */
 	inheritContextFiles?: boolean;
 	/** 技能继承：inherit 时不传 --no-skills；未设置表示不加载。 */
@@ -73,6 +75,16 @@ export interface AgentDiscoveryResult {
 	conflicts: AgentConflict[];
 	/** 内置角色名，用于 doctor 标注覆盖关系。 */
 	builtinNames: string[];
+}
+
+function readBoolean(value: unknown): boolean | undefined {
+	if (value === true || value === false) return value;
+	if (typeof value === "string") {
+		const normalized = value.trim().toLowerCase();
+		if (normalized === "true") return true;
+		if (normalized === "false") return false;
+	}
+	return undefined;
 }
 
 function readStringList(value: unknown): string[] | undefined {
@@ -188,6 +200,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 		const worktreeRaw = frontmatter.worktree;
 		const worktreeValue = worktreeRaw === undefined ? undefined : String(worktreeRaw).trim().toLowerCase();
 		const worktree = worktreeValue === "true" ? true : worktreeValue === "false" ? false : undefined;
+		const codemode = readBoolean(raw.codemode);
 
 		agents.push({
 			name: frontmatter.name,
@@ -212,6 +225,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 			maxTurns,
 			writes,
 			worktree,
+			codemode,
 			inheritContextFiles,
 			skills,
 			extensions,

@@ -160,13 +160,38 @@ async function runSingleAgentUnqueued(
 	args.push("--no-prompt-templates");
 	// 默认继承项目/全局 AGENTS.md；显式关闭时传 --no-context-files。
 	if (agent.inheritContextFiles === false) args.push("--no-context-files");
-	// extensions: none 与嵌套冲突：需要 subagent 工具时必须保留扩展加载。
-	if (agent.extensions === "none" && !agent.tools?.includes("subagent")) args.push("--no-extensions");
+	// codemode 与父进程严格隔离：只认 agent 配置或本次调用参数，绝不由父会话继承。
+	// undefined 表示未显式配置：显式 tools 列表自行决定，继承模式默认关闭。
+	const codemode = controls.codemode ?? agent.codemode;
+	// 显式 tools 列表包含 codemode 也是 opt-in；继承模式未声明时默认关闭。
+	const codemodeEnabled =
+		codemode === true || (codemode === undefined && Boolean(agent.tools?.includes("codemode")));
+	// extensions: none 与嵌套/codemode 冲突：需要保留扩展加载。
+	if (
+		agent.extensions === "none" &&
+		!agent.tools?.includes("subagent") &&
+		!codemodeEnabled
+	) {
+		args.push("--no-extensions");
+	}
 	// 本地定制：模型与思考等级由调用前解析（含角色默认与主会话上限封顶）。
 	args.push("--model", modelConfig.model, "--thinking", modelConfig.thinkingLevel);
-	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
-	// 空数组表示 tools: none；未声明表示继承宿主全部工具。
-	else if (agent.tools) args.push("--no-tools");
+	if (agent.tools && agent.tools.length > 0) {
+		let tools = agent.tools;
+		if (codemodeEnabled && !tools.includes("codemode")) tools = [...tools, "codemode"];
+		else if (codemode === false) tools = tools.filter((tool) => tool !== "codemode");
+		args.push("--tools", tools.join(","));
+	} else if (agent.tools) {
+		// 空数组表示 tools: none；显式 none 优先于 codemode。
+		args.push("--no-tools");
+	} else if (codemodeEnabled) {
+		// 继承默认工具集，但显式加入 codemode。
+		args.push("--tools", "+codemode");
+	}
+	// 未启用时强制移除，覆盖 settings 的 +codemode 与 MCP 自动激活。
+	if (!codemodeEnabled && !(agent.tools && agent.tools.length === 0)) {
+		args.push("--exclude-tools", "codemode");
+	}
 
 	let tmpPromptDir: string | null = null;
 	let tmpPromptPath: string | null = null;

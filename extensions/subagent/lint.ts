@@ -39,6 +39,24 @@ export function lintAgents(
 				}
 			}
 		}
+		if (agent.codemode === true && agent.tools && agent.tools.length === 0) {
+			issues.push({
+				agent: agent.name,
+				message: "codemode: true 与 tools: none 冲突；没有工具时不会启用 codemode。",
+			});
+		}
+		if (agent.codemode === true && agent.extensions === "none") {
+			issues.push({
+				agent: agent.name,
+				message: "codemode: true 与 extensions: none 冲突；运行时会忽略扩展禁用以保留 codemode。",
+			});
+		}
+		if (agent.codemode === false && agent.tools?.includes("codemode")) {
+			issues.push({
+				agent: agent.name,
+				message: "tools 含 codemode 但 codemode: false；运行时会被关闭。",
+			});
+		}
 		if (agent.extensions === "none" && agent.tools?.includes("subagent")) {
 			issues.push({
 				agent: agent.name,

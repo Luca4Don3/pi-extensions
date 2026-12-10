@@ -94,6 +94,8 @@ export interface RunControls {
 	worktree?: boolean;
 	/** 最大 assistant 轮次；未设置表示不限制。 */
 	maxTurns?: number;
+	/** 本次任务是否启用 codemode；省略时回落到 agent 配置，默认关闭。 */
+	codemode?: boolean;
 }
 
 /**

@@ -4,6 +4,7 @@ description: 代码审查专家 - 极简列出必须处理的问题
 tools: read, grep, find, ls, bash
 # 取消注释并填入你自己的模型；保持注释则由 subagent 使用宿主默认模型。
 # model: <provider>/<model>:<thinking>
+codemode: true
 tags: review, read-only, verify
 maxTurns: 60
 maxOutputChars: 1000

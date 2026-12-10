@@ -404,7 +404,7 @@ export async function executeSubagent(
 						makeDetails("chain"),
 						modelConfigs[i],
 						stepOutputLimit,
-						{ recordUsage, timeoutMs: Math.min(resolveTimeout(step.agent), remainingMs), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(step.agent) },
+						{ recordUsage, timeoutMs: Math.min(resolveTimeout(step.agent), remainingMs), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(step.agent), codemode: step.codemode ?? params.codemode },
 					);
 					results.push(result);
 					addUsage(spent, result.usage);
@@ -529,7 +529,7 @@ export async function executeSubagent(
 							makeDetails("parallel"),
 							modelConfigs[index],
 							getAgentOutputLimit(t.agent),
-							{ recordUsage, timeoutMs: resolveTimeout(t.agent), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(t.agent) },
+							{ recordUsage, timeoutMs: resolveTimeout(t.agent), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(t.agent), codemode: t.codemode ?? params.codemode },
 						);
 						allResults[index] = result;
 						addUsage(spent, result.usage);
@@ -596,7 +596,7 @@ export async function executeSubagent(
 					makeDetails("single"),
 					modelConfigs[0],
 					getAgentOutputLimit(selectedAgent),
-					{ recordUsage, timeoutMs: resolveTimeout(selectedAgent ?? ""), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(selectedAgent ?? "") },
+					{ recordUsage, timeoutMs: resolveTimeout(selectedAgent ?? ""), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(selectedAgent ?? ""), codemode: params.codemode },
 				);
 				addUsage(spent, result.usage);
 				const isError = isFailedResult(result);
