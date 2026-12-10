@@ -354,7 +354,7 @@ agent frontmatter 字段见下一节。
 2. `tools` 显式包含 `codemode`
 3. 调用参数 `codemode: true`（single 顶层或每个 task/chain 步骤）
 
-未启用时，runner 会传 `--exclude-tools codemode`，覆盖 `settings.json` 的 `+codemode` 以及 MCP 的自动激活。`tools: none` 优先于 `codemode: true`，没有工具时不会启用 codemode。建议按最小权限声明：只读用 `read, grep, find, ls`；需要跑测试再加 `bash`；只有需要改文件的角色才给 `edit, write`。`bash` 仍可执行任意命令，权限边界要靠角色和任务约束。
+未启用时，runner 会传 `--exclude-tools codemode`，覆盖 `settings.json` 的 `+codemode`。**MCP 是例外**：Pi 的 MCP 扩展在连接使用 `codemode` exposure 的服务器时会自行激活 codemode，`--exclude-tools` 无法阻止；要严格关闭，需要在 `mcp.json` 设置 `"autoEnableCodemode": false`，或在该子代理禁用 MCP。`tools: none` 优先于 `codemode: true`，没有工具时不会启用 codemode。建议按最小权限声明：只读用 `read, grep, find, ls`；需要跑测试再加 `bash`；只有需要改文件的角色才给 `edit, write`。`bash` 仍可执行任意命令，权限边界要靠角色和任务约束。
 
 资源继承：子进程默认读取项目/全局 `AGENTS.md`、加载宿主扩展，但不加载技能。可按 agent 调整：`inheritContextFiles: false` 隔离写给主代理的项目规则，适合纯侦查/分类；`skills: inherit` 让研究型 agent 使用宿主技能；`extensions: none` 减少启动开销与工具面，但 `tools` 含 `subagent` 时会忽略（否则嵌套不可用）；未声明 `tools` 时仍会禁用扩展，嵌套不可用。
 
