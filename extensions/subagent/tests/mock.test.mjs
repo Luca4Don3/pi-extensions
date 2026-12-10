@@ -6,10 +6,10 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { createJiti } from "jiti";
@@ -24,13 +24,32 @@ function agentMarkdown(name, extraFrontmatter = "") {
 
 const projectOnly = (result) => result.agents.filter((agent) => agent.source === "project");
 
-function makeProject(files) {
+const tempRoots = [];
+function makeTempDir() {
 	const root = mkdtempSync(join(tmpdir(), "pi-subagent-test-"));
+	tempRoots.push(root);
+	return root;
+}
+
+function makeProject(files) {
+	const root = makeTempDir();
 	const dir = join(root, ".pi", "agents");
 	mkdirSync(dir, { recursive: true });
 	for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, name), content, "utf8");
 	return root;
 }
+
+function cleanupTempRoots() {
+	for (const root of tempRoots) {
+		try {
+			rmSync(root, { recursive: true, force: true });
+		} catch {
+			// 测试清理失败不影响测试结论；exit 钩子会再尝试一次。
+		}
+	}
+}
+after(cleanupTempRoots);
+process.once("exit", cleanupTempRoots);
 
 test("1. project scope 解析 frontmatter 各字段", () => {
 	const root = makeProject({
@@ -63,11 +82,10 @@ test("2. 缺少 name 或 description 的文件被跳过", () => {
 });
 
 test("3. 非 md 文件被忽略", () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-subagent-test-"));
-	const dir = join(root, ".pi", "agents");
-	mkdirSync(dir, { recursive: true });
-	writeFileSync(join(dir, "notes.txt"), "x", "utf8");
-	writeFileSync(join(dir, "a.md"), agentMarkdown("a"), "utf8");
+	const root = makeProject({
+		"notes.txt": "x",
+		"a.md": agentMarkdown("a"),
+	});
 	const result = discoverAgents(root, "project");
 	assert.deepEqual(
 		projectOnly(result).map((agent) => agent.name),
@@ -97,7 +115,7 @@ test("5. scope=user 时不返回 project agents", () => {
 });
 
 test("6. 没有 agents 目录时返回空列表且不抛错", () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-subagent-test-"));
+	const root = makeTempDir();
 	const result = discoverAgents(root, "project");
 	assert.deepEqual(projectOnly(result), []);
 	assert.equal(result.projectAgentsDir, null);
@@ -106,7 +124,7 @@ test("6. 没有 agents 目录时返回空列表且不抛错", () => {
 });
 
 test("6b. 内置角色始终存在且工具链可用", () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-subagent-test-"));
+	const root = makeTempDir();
 	const result = discoverAgents(root, "project");
 	const builtin = result.agents.filter((agent) => agent.source === "builtin");
 	assert.deepEqual(
@@ -313,7 +331,7 @@ test("18. 文档与 schema 都不得把 confirmProjectAgents 宣称为可信授�
 });
 
 test("7b. 宿主可整体禁用内置角色", () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-subagent-test-"));
+	const root = makeProject({});
 	const previous = process.env[DISABLE_BUILTINS_ENV];
 	process.env[DISABLE_BUILTINS_ENV] = "true";
 	try {
@@ -327,13 +345,9 @@ test("7b. 宿主可整体禁用内置角色", () => {
 });
 
 test("YAML 数组与内联 outputSchema 解析", () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-subagent-test-"));
-	const dir = join(root, ".pi", "agents");
-	mkdirSync(dir, { recursive: true });
-	writeFileSync(
-		join(dir, "array.md"),
-		'---\nname: array\ndescription: array fixture\ntools: [read, grep]\ntags: [Recon, read-only]\ndefaultReads: [README.md, AGENTS.md]\noutputSchema: {"type":"object"}\n---\nbody\n',
-	);
+	const root = makeProject({
+		"array.md": '---\nname: array\ndescription: array fixture\ntools: [read, grep]\ntags: [Recon, read-only]\ndefaultReads: [README.md, AGENTS.md]\noutputSchema: {"type":"object"}\n---\nbody\n',
+	});
 	const result = discoverAgents(root, "project");
 	const agent = projectOnly(result).find((item) => item.name === "array");
 	assert.deepEqual(agent.tools, ["read", "grep"]);
