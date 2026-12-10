@@ -43,6 +43,13 @@ export async function readDefaultReads(
 				missing.push(file);
 				continue;
 			}
+			// 防止 cwd 内 symlink 指向外部。
+			const realRoot = await fs.promises.realpath(root).catch(() => root);
+			const realFile = await fs.promises.realpath(resolved).catch(() => resolved);
+			if (realFile !== realRoot && !realFile.startsWith(`${realRoot}${path.sep}`)) {
+				missing.push(file);
+				continue;
+			}
 			const buffer = await fs.promises.readFile(resolved);
 			const limit = Math.max(0, Math.min(maxFileBytes, remaining));
 			const body = buffer.subarray(0, limit).toString("utf8");

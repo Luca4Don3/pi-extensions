@@ -19,6 +19,11 @@ test("读取文件、报告缺失并拒绝越界路径", async () => {
 	fs.writeFileSync(path.join(root, "a.txt"), "alpha\n");
 	fs.writeFileSync(path.join(outside, "outside.txt"), "TOPSECRET");
 	try {
+		fs.symlinkSync(path.join(outside, "outside.txt"), path.join(root, "link.txt"));
+	} catch {
+		// 某些平台不允许 symlink，跳过该部分。
+	}
+	try {
 		const result = await readDefaultReads(root, ["a.txt", "missing.txt", "../outside.txt", "link.txt"]);
 		assert.deepEqual(result.loaded, ["a.txt"]);
 		assert.deepEqual(result.missing, ["missing.txt", "../outside.txt", "link.txt"]);
