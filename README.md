@@ -392,7 +392,20 @@ agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文�
 
 成本也写进了描述：每次调用会起一个独立的 `pi` 进程、看不到主对话、返回的是压缩摘要、有启动延迟。指南还明确写了两条反模式——**先理解问题再委派**，以及**不要把 chain 当例行改动的仪式**；摘要不够清楚时要用更窄的任务重跑，而不是猜。
 
-这些判据由测试锁定（`extensions/subagent/tests/mock.test.mjs` 用例 8-11），防止将来退化成单向鼓励。
+### Codemode 决策
+
+`codemode` 不会从主会话继承，所以主 Agent 每次委派都要判断一次；工具描述、`promptSnippet` 和 `promptGuidelines` 都会把这条写进系统提示：
+
+| 场景 | 建议 |
+| --- | --- |
+| 大范围侦查、并行读多个文件/网页、需要脚本过滤大输出 | `codemode: true` |
+| 单文件、短任务、结果本来就很短 | 省略，默认关闭 |
+| 角色默认开启但本次不需要 | `codemode: false` |
+| parallel / chain | 每个 task/step 分别判断；顶层设置可作默认值 |
+
+这不是让主 Agent 盲目开启 codemode，而是把“是否启用”变成每次委派的显式决策；父会话自己的 codemode 状态不参与判断。
+
+这些判据由测试锁定（`extensions/subagent/tests/mock.test.mjs` 用例 8-11c），防止将来退化成单向鼓励或漏掉 codemode 决策。
 
 关于 `systemPromptMode: replace` 的验证与不采纳结论，见 [docs/system-prompt-mode.md](docs/system-prompt-mode.md)。
 

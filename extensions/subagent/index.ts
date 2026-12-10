@@ -50,11 +50,13 @@ export default function (pi: ExtensionAPI) {
 			"Cost: each call spawns a separate pi process that cannot see your conversation, so the task must be self-contained; the reply is a compressed summary and startup adds latency.",
 			"",
 			"Modes: single (agent + task), parallel (tasks array), chain (sequential with {previous} placeholder).",
+			"",
+			"Codemode decision: codemode is opt-in per subagent task and is not inherited from this session. Before delegating, decide whether the subagent should use it. Set codemode: true for broad exploration, many independent tool calls, or large outputs a script can filter; leave it off for narrow single-file work. In parallel/chain, decide per task or step. Agents may default it on; pass codemode: false to override when the task does not need it.",
 			'Default agent scope is "user" (~/.pi/agent/agents). Set agentScope: "both" or "project" to include project-local agents.',
 			"Project-local agents require confirmation unless the host authorizes skipping it with PI_SUBAGENT_TRUST_PROJECT_AGENTS=true; the confirmProjectAgents parameter is model-controlled and never grants that trust.",
 		].join("\n"),
 		promptSnippet:
-			"Delegate a self-contained task to an isolated subagent when raw output would flood your context; choose among discovered agents by their description",
+			"Delegate a self-contained task to an isolated subagent when raw output would flood your context; choose among discovered agents by their description and decide codemode per task",
 		promptGuidelines: [
 			"Decide per task rather than defaulting to delegation: delegate self-contained work whose raw output you would not reuse; do the work directly when it is a small edit at a known location, a single command, or something already answered in your context.",
 			"Never delegate before understanding the problem — survey just enough yourself to write a self-contained task, then hand off the expensive part.",
@@ -62,6 +64,7 @@ export default function (pi: ExtensionAPI) {
 			"Do not delegate trivial edits, steps that need the user's confirmation, or work whose answer is already in your context — that only adds a round trip.",
 			"Use parallel mode only for genuinely independent tasks that share neither files nor ordering; otherwise run them one at a time.",
 			"Use chain mode only when each step consumes the previous step's output on the same target (e.g. agent A → agent B → agent C). Do not run a chain as a ritual for routine changes.",
+			"For every subagent call, decide codemode explicitly: enable it for broad exploration, many independent tool calls, or large outputs that a script should filter; leave it off for narrow tasks. The parent session's codemode state does not apply to the subagent.",
 			"If a subagent returns an unclear or insufficient summary, re-run it with a narrower task instead of guessing from the summary.",
 			"Subagents run locally without SSH access; remote deployment and server operations belong in the main session.",
 		],
