@@ -50,10 +50,17 @@ export async function readDefaultReads(
 				missing.push(file);
 				continue;
 			}
-			const buffer = await fs.promises.readFile(resolved);
 			const limit = Math.max(0, Math.min(maxFileBytes, remaining));
-			const body = buffer.subarray(0, limit).toString("utf8");
-			if (buffer.length > limit) truncated = true;
+			const handle = await fs.promises.open(resolved, "r");
+			let body: string;
+			try {
+				const buffer = Buffer.alloc(limit);
+				const { bytesRead } = await handle.read(buffer, 0, limit, 0);
+				body = buffer.subarray(0, bytesRead).toString("utf8");
+				if (stat.size > bytesRead) truncated = true;
+			} finally {
+				await handle.close();
+			}
 			remaining -= Buffer.byteLength(body, "utf8");
 			loaded.push(file);
 			sections.push(`### ${file}\n\n\`\`\`\n${body.trimEnd()}\n\`\`\``);
