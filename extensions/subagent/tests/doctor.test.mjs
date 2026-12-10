@@ -151,3 +151,21 @@ test("doctor 显示标签汇总与无标签 agent", () => {
 	assert.match(report, /recon: 1（scout）/);
 	assert.match(report, /无标签: coder/);
 });
+
+test("doctor 显示 codemode 状态", () => {
+	const report = formatDoctorReport({
+		cwd: "/repo",
+		agents: [
+			{ name: "scout", description: "d", source: "builtin", filePath: "/x", systemPrompt: "", codemode: true },
+			{ name: "planner", description: "d", source: "builtin", filePath: "/y", systemPrompt: "" },
+			{ name: "legacy", description: "d", source: "user", filePath: "/z", systemPrompt: "", codemode: false },
+		],
+		projectAgentsDir: null,
+		maxConcurrency: { raw: undefined, effective: 4, active: 0, queued: 0 },
+		depth: { current: 0, max: 2 },
+		artifacts: { root: "/tmp/x", sessions: 0, files: 0, bytes: 0 },
+	});
+	assert.match(report, /scout \(builtin\).*codemode=on/);
+	assert.match(report, /legacy \(user\).*codemode=off/);
+	assert.doesNotMatch(report, /planner \(builtin\).*codemode=/);
+});

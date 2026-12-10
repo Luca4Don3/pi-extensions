@@ -15,12 +15,20 @@ const AgentTagsSchema = Type.Array(Type.String({ minLength: 1 }), {
 	description: "按能力标签选择 agent（所有标签都需匹配，且只能匹配一个 agent）；与 agent 互斥。",
 });
 
+const CodemodeSchema = Type.Optional(
+	Type.Boolean({
+		description:
+			"本次任务是否启用 codemode。省略时使用 agent 的 codemode 配置；两者都未声明则关闭。父会话的 codemode 状态不会自动继承。",
+	}),
+);
+
 const TaskItem = Type.Object({
 	agent: Type.Optional(Type.String({ description: "Name of the agent to invoke" })),
 	agentTags: Type.Optional(AgentTagsSchema),
 	task: Type.String({ description: "Task to delegate to the agent" }),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
 	thinking: Type.Optional(TaskThinkingSchema),
+	codemode: CodemodeSchema,
 });
 
 const ChainItem = Type.Object({
@@ -35,6 +43,7 @@ const ChainItem = Type.Object({
 	),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
 	thinking: Type.Optional(TaskThinkingSchema),
+	codemode: CodemodeSchema,
 });
 
 const AgentScopeSchema = StringEnum(["user", "project", "both"] as const, {
@@ -74,6 +83,7 @@ export const SubagentParams = Type.Object({
 	tasks: Type.Optional(Type.Array(TaskItem, { description: "Array of {agent, task} for parallel execution" })),
 	chain: Type.Optional(Type.Array(ChainItem, { description: "Array of {agent, task} for sequential execution" })),
 	agentScope: Type.Optional(AgentScopeSchema),
+	codemode: CodemodeSchema,
 	confirmProjectAgents: Type.Optional(
 		Type.Boolean({
 			description:

@@ -39,3 +39,19 @@ test("缺少工具列表时跳过工具名检查", () => {
 	const agents = [{ ...base, name: "scout", tools: ["anything"] }];
 	assert.deepEqual(lintAgents(agents), []);
 });
+
+test("codemode 与 tools: none / extensions: none 冲突", () => {
+	const agents = [
+		{ ...base, name: "none-mode", tools: [], codemode: true },
+		{ ...base, name: "no-ext", tools: ["read"], codemode: true, extensions: "none" },
+	];
+	const issues = lintAgents(agents, new Set(["read"]));
+	assert.ok(issues.some((issue) => /tools: none/.test(issue.message)));
+	assert.ok(issues.some((issue) => /extensions: none/.test(issue.message)));
+});
+
+test("codemode: false 与显式 tools 冲突时提示", () => {
+	const agents = [{ ...base, name: "off-mode", tools: ["read", "codemode"], codemode: false }];
+	const issues = lintAgents(agents, new Set(["read", "codemode"]));
+	assert.ok(issues.some((issue) => /codemode: false/.test(issue.message)));
+});

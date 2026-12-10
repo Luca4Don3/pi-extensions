@@ -104,7 +104,7 @@ export async function collectArtifactStats(root: string): Promise<DoctorArtifact
 function formatAgent(agent: AgentConfig, builtinNames: readonly string[] = []): string {
 	const parts = [`- ${agent.name} (${agent.source})`];
 	if (agent.model) parts.push(`model=${agent.model}`);
-	if (agent.tools === undefined) parts.push("tools=全部（继承宿主）");
+	if (agent.tools === undefined) parts.push("tools=继承默认（不含 codemode）");
 	else if (agent.tools.length === 0) parts.push("tools=none");
 	else parts.push(`tools=${agent.tools.join(",")}`);
 	if (agent.allowedSubagents?.length) parts.push(`allowed=${agent.allowedSubagents.join(",")}`);
@@ -113,6 +113,7 @@ function formatAgent(agent: AgentConfig, builtinNames: readonly string[] = []): 
 	if (agent.timeoutMs) parts.push(`timeoutMs=${agent.timeoutMs}`);
 	if (agent.tags?.length) parts.push(`tags=${agent.tags.join(",")}`);
 	if (agent.writes !== undefined) parts.push(`writes=${agent.writes}`);
+	if (agent.codemode !== undefined) parts.push(`codemode=${agent.codemode ? "on" : "off"}`);
 	if (agent.source !== "builtin" && builtinNames.includes(agent.name)) parts.push("覆盖 builtin");
 	if (agent.skills === "inherit") parts.push("skills=inherit");
 	if (agent.inheritContextFiles === false) parts.push("context=none");

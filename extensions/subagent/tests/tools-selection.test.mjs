@@ -24,6 +24,12 @@ writeAgent("none-tools", "tools: none\n");
 writeAgent("inherit-tools", "tools: inherit\n");
 writeAgent("read-only", "tools: read, grep\n");
 writeAgent("default-tools", "");
+writeAgent("inherit-codemode", "tools: inherit\ncodemode: true\n");
+writeAgent("default-codemode", "codemode: true\n");
+writeAgent("list-codemode", "tools: read, grep\ncodemode: true\n");
+writeAgent("list-codemode-off", "tools: read, codemode\ncodemode: false\n");
+writeAgent("list-codemode-explicit", "tools: read, codemode\n");
+writeAgent("no-ext-codemode", "tools: read\ncodemode: true\nextensions: none\n");
 
 test("frontmatter tools 三种语义", () => {
 	const { agents } = agentsModule.discoverAgents(dir, "project");
@@ -32,6 +38,9 @@ test("frontmatter tools 三种语义", () => {
 	assert.equal(find("inherit-tools")?.tools, undefined);
 	assert.equal(find("default-tools")?.tools, undefined);
 	assert.deepEqual(find("read-only")?.tools, ["read", "grep"]);
+	assert.equal(find("inherit-codemode")?.codemode, true);
+	assert.equal(find("list-codemode-off")?.codemode, false);
+	assert.equal(find("read-only")?.codemode, undefined);
 });
 
 test("doctor 区分 none / 继承 / 列表", () => {
@@ -48,7 +57,7 @@ test("doctor 区分 none / 继承 / 列表", () => {
 		artifacts: { root: "/tmp/x", sessions: 0, files: 0, bytes: 0 },
 	});
 	assert.match(report, /none-tools \(user\) · tools=none/);
-	assert.match(report, /default-tools \(user\) · tools=全部（继承宿主）/);
+	assert.match(report, /default-tools \(user\) · tools=继承默认（不含 codemode）/);
 	assert.match(report, /read-only \(user\) · tools=read,grep/);
 });
 
@@ -83,8 +92,14 @@ after(() => {
 	fs.rmSync(dir, { recursive: true, force: true });
 	fs.rmSync(join(tmpdir(), "pi-subagent-outputs", "test-session-tools"), { recursive: true, force: true });
 });
-const invoke = (agent) =>
-	tool.execute("id", { agent, task: "t", agentScope: "project", confirmProjectAgents: true }, undefined, undefined, ctx);
+const invoke = (agent, extra = {}) =>
+	tool.execute(
+		"id",
+		{ agent, task: "t", agentScope: "project", confirmProjectAgents: true, ...extra },
+		undefined,
+		undefined,
+		ctx,
+	);
 const argvScript =
 	'console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:JSON.stringify(process.argv)}],usage:{input:1},stopReason:"stop"}}));';
 
@@ -100,13 +115,98 @@ test("tools: none 传 --no-tools", async () => {
 	}
 });
 
-test("tools: inherit 不传工具参数", async () => {
+test("tools: inherit 默认关闭 codemode", async () => {
 	const restore = withScript(argvScript);
 	try {
 		const r = await invoke("inherit-tools");
 		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
 		assert.equal(argv.includes("--tools"), false);
 		assert.equal(argv.includes("--no-tools"), false);
+		const exclude = argv.indexOf("--exclude-tools");
+		assert.ok(exclude >= 0);
+		assert.equal(argv[exclude + 1], "codemode");
+	} finally {
+		restore();
+	}
+});
+
+const toolArg = (argv) => {
+	const index = argv.indexOf("--tools");
+	return index >= 0 ? argv[index + 1] : undefined;
+};
+const excluded = (argv) => {
+	const index = argv.indexOf("--exclude-tools");
+	return index >= 0 ? argv[index + 1] : undefined;
+};
+
+test("codemode: true 在继承模式下显式加入", async () => {
+	const restore = withScript(argvScript);
+	try {
+		const r = await invoke("inherit-codemode");
+		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
+		assert.equal(toolArg(argv), "+codemode");
+		assert.equal(excluded(argv), undefined);
+	} finally {
+		restore();
+	}
+});
+
+test("省略 tools 时 codemode: true 也显式加入", async () => {
+	const restore = withScript(argvScript);
+	try {
+		const r = await invoke("default-codemode");
+		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
+		assert.equal(toolArg(argv), "+codemode");
+	} finally {
+		restore();
+	}
+});
+
+test("显式 tools 列表会追加 codemode", async () => {
+	const restore = withScript(argvScript);
+	try {
+		const r = await invoke("list-codemode");
+		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
+		assert.equal(toolArg(argv), "read,grep,codemode");
+		assert.equal(excluded(argv), undefined);
+	} finally {
+		restore();
+	}
+});
+
+test("codemode: false 覆盖显式列表中的 codemode", async () => {
+	const restore = withScript(argvScript);
+	try {
+		const r = await invoke("list-codemode-off");
+		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
+		assert.equal(toolArg(argv), "read");
+		assert.equal(excluded(argv), "codemode");
+	} finally {
+		restore();
+	}
+});
+
+test("显式列表包含 codemode 即为 opt-in", async () => {
+	const restore = withScript(argvScript);
+	try {
+		const r = await invoke("list-codemode-explicit");
+		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
+		assert.equal(toolArg(argv), "read,codemode");
+		assert.equal(excluded(argv), undefined);
+	} finally {
+		restore();
+	}
+});
+
+test("调用参数 codemode 覆盖 agent 默认", async () => {
+	const restore = withScript(argvScript);
+	try {
+		const on = await invoke("inherit-tools", { codemode: true });
+		assert.equal(toolArg(JSON.parse(on.details.results[0].messages[0].content[0].text)), "+codemode");
+		const off = await invoke("list-codemode", { codemode: false });
+		const argv = JSON.parse(off.details.results[0].messages[0].content[0].text);
+		assert.equal(toolArg(argv), "read,grep");
+		assert.equal(excluded(argv), "codemode");
 	} finally {
 		restore();
 	}
@@ -120,6 +220,18 @@ test("普通列表传 --tools", async () => {
 		const index = argv.indexOf("--tools");
 		assert.ok(index >= 0);
 		assert.equal(argv[index + 1], "read,grep");
+	} finally {
+		restore();
+	}
+});
+
+test("启用 codemode 时保留扩展加载", async () => {
+	const restore = withScript(argvScript);
+	try {
+		const r = await invoke("no-ext-codemode");
+		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
+		assert.equal(toolArg(argv), "read,codemode");
+		assert.equal(argv.includes("--no-extensions"), false);
 	} finally {
 		restore();
 	}
