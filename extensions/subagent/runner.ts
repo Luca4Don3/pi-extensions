@@ -188,7 +188,7 @@ async function runSingleAgentUnqueued(
 		// 继承默认工具集，但显式加入 codemode。
 		args.push("--tools", "+codemode");
 	}
-	// 未启用时强制移除，覆盖 settings 的 +codemode 与 MCP 自动激活。
+	// 未启用时强制移除，覆盖 settings 的 +codemode；MCP 自动激活不受 CLI exclude 控制。
 	if (!codemodeEnabled && !(agent.tools && agent.tools.length === 0)) {
 		args.push("--exclude-tools", "codemode");
 	}

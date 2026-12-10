@@ -45,10 +45,14 @@ export function lintAgents(
 				message: "codemode: true 与 tools: none 冲突；没有工具时不会启用 codemode。",
 			});
 		}
-		if (agent.codemode === true && agent.extensions === "none") {
+		// 显式 tools 列表包含 codemode 也是默认启用，和 codemode: true 等价。
+		const codemodeDefaultOn =
+			agent.codemode === true ||
+			(agent.codemode === undefined && agent.tools?.includes("codemode") === true);
+		if (codemodeDefaultOn && agent.extensions === "none") {
 			issues.push({
 				agent: agent.name,
-				message: "codemode: true 与 extensions: none 冲突；运行时会忽略扩展禁用以保留 codemode。",
+				message: "codemode 与 extensions: none 冲突；运行时会忽略扩展禁用以保留 codemode。",
 			});
 		}
 		if (agent.codemode === false && agent.tools?.includes("codemode")) {
