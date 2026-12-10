@@ -187,6 +187,15 @@ test("11a. 提示词不写死具体角色名", () => {
 	assert.doesNotMatch(text, /scout|planner|coder|reviewer/i, "角色应由 agent 目录定义，提示词不得预设");
 });
 
+test("11c. 提示词要求每次委派判断 codemode", () => {
+	const text = [subagentTool.promptSnippet, subagentTool.description, ...subagentTool.promptGuidelines].join("\n");
+	assert.match(text, /codemode/i, "必须提到 codemode");
+	assert.match(text, /opt-in|not inherited|does not apply/i, "必须说明 codemode 不继承");
+	assert.match(text, /codemode: true/i, "必须说明何时启用");
+	assert.match(text, /codemode: false/i, "必须说明如何关闭角色默认");
+	assert.match(text, /parallel|per task|per step/i, "必须覆盖 parallel/chain 的逐步判断");
+});
+
 test("11b. 无 agent 时给出创建指引", () => {
 	const empty = indexModule.formatAvailableAgents([]);
 	assert.match(empty, /未发现 agent/);
