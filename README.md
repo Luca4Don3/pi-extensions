@@ -291,7 +291,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 | 参数 | 说明 |
 | --- | --- |
-| `action` | `list` / `status` / `wait` / `cancel` |
+| `action` | `list` / `status` / `wait` / `cancel` / `interrupt` |
 | `jobId` | `status` / `wait` / `cancel` 必填 |
 | `timeoutMs` | `wait` 超时，默认 5 分钟，100 ms–10 分钟 |
 
@@ -373,6 +373,7 @@ worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree:
 | `PI_SUBAGENT_ARTIFACT_MAX_AGE_DAYS` | `7` | 结果落盘保留天数，非法值回退默认 |
 | `PI_SUBAGENT_ARTIFACT_DIR` | 系统临时目录 | 结果落盘根目录 |
 | `PI_SUBAGENT_JOB_DIR` | 系统临时目录 | 后台 job 元数据与子 session 根目录 |
+| `PI_SUBAGENT_JOB_ID` | 未设置 | 当前后台 job ID，由插件写入子进程，供嵌套 job 建立父子关系 |
 | `PI_SUBAGENT_JOB_MAX_AGE_DAYS` | `7` | 已完成后台 job 的保留天数 |
 
 agent frontmatter 字段见下一节。
@@ -482,7 +483,9 @@ agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文�
 
 - job 元数据与子 session 落盘到 `PI_SUBAGENT_JOB_DIR`（默认系统临时目录下的 `pi-subagent-jobs`）
 - 父进程重启后，运行中的旧 job 会标记为 `interrupted`，可通过 `taskId` 续聊；不会接管旧进程
-- 同一个子会话同时只允许一个运行中的 job
+- 同一个子会话同时只允许一个运行中的 job；嵌套后台 job 会记录 `parentJobId`
+- 子进程通过 `PI_SUBAGENT_JOB_ID` 传递当前 job 身份，只用于层级记录，不参与权限判断
+- `subagent-jobs` 支持 `interrupt`，等价于取消运行中的 job
 - 已完成 job 默认保留 7 天，可用 `PI_SUBAGENT_JOB_MAX_AGE_DAYS` 调整；超期会清理 job 文件和对应 session（被其他 job 共享的 session 会保留）
 - 仅支持 `single`，`parallel` / `chain` 仍走前台等待
 
