@@ -96,6 +96,8 @@ export interface RunControls {
 	maxTurns?: number;
 	/** 本次任务是否启用 codemode；省略时回落到 agent 配置，默认关闭。 */
 	codemode?: boolean;
+	/** 注入子代理系统提示的父会话上下文快照。 */
+	parentContext?: string;
 }
 
 /**

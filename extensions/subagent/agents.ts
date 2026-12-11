@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { MAX_FORK_TURNS } from "./parent-context.js";
 
 export type AgentScope = "user" | "project" | "both";
 
@@ -51,6 +52,8 @@ export interface AgentConfig {
 	worktree?: boolean;
 	/** 是否默认启用 codemode；未声明时关闭，且不继承父进程。 */
 	codemode?: boolean;
+	/** 带多少轮父会话上下文（最近 N 个用户消息）或 all；未声明表示不带。 */
+	forkTurns?: number | "all";
 	/** 是否继承项目/全局 AGENTS.md；false 时传 --no-context-files。 */
 	inheritContextFiles?: boolean;
 	/** 技能继承：inherit 时不传 --no-skills；未设置表示不加载。 */
@@ -75,6 +78,13 @@ export interface AgentDiscoveryResult {
 	conflicts: AgentConflict[];
 	/** 内置角色名，用于 doctor 标注覆盖关系。 */
 	builtinNames: string[];
+}
+
+function readForkTurns(value: unknown): number | "all" | undefined {
+	if (typeof value === "boolean") return undefined;
+	if (typeof value === "string" && value.trim().toLowerCase() === "all") return "all";
+	const parsed = typeof value === "number" ? value : Number(value);
+	return Number.isInteger(parsed) && parsed >= 0 && parsed <= MAX_FORK_TURNS ? parsed : undefined;
 }
 
 function readBoolean(value: unknown): boolean | undefined {
@@ -201,6 +211,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 		const worktreeValue = worktreeRaw === undefined ? undefined : String(worktreeRaw).trim().toLowerCase();
 		const worktree = worktreeValue === "true" ? true : worktreeValue === "false" ? false : undefined;
 		const codemode = readBoolean(raw.codemode);
+		const forkTurns = readForkTurns(raw.forkTurns);
 
 		agents.push({
 			name: frontmatter.name,
@@ -226,6 +237,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 			writes,
 			worktree,
 			codemode,
+			forkTurns,
 			inheritContextFiles,
 			skills,
 			extensions,

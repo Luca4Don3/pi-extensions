@@ -54,12 +54,12 @@ pi 工具调用
 
 ## 权限边界
 
-**模型可控**：`agent`、`task`、`tasks`、`chain`、`agentScope`、`model`、`thinking`、`codemode`、`timeoutMs`、`chainTimeoutMs`、`worktree`、`acceptance`、`maxOutputChars`、`maxPreviousChars`、`cwd`、`confirmProjectAgents`。
+**模型可控**：`agent`、`task`、`tasks`、`chain`、`agentScope`、`model`、`thinking`、`codemode`、`forkTurns`、`timeoutMs`、`chainTimeoutMs`、`worktree`、`acceptance`、`maxOutputChars`、`maxPreviousChars`、`cwd`、`confirmProjectAgents`。
 
 **只能由宿主或 agent 文件决定**（内置角色可被同名 user/project 覆盖）：
 
 - `verify`、`verifyTimeoutMs`：验收命令（项目 agent 受信任确认保护）
-- `writes`、`worktree`、`codemode`、`maxConcurrency`、`tools`、`unsetEnv`、`inheritContextFiles`、`skills`、`extensions`、`output`、`allowed_subagents`
+- `writes`、`worktree`、`codemode`、`forkTurns`、`maxConcurrency`、`tools`、`unsetEnv`、`inheritContextFiles`、`skills`、`extensions`、`output`、`allowed_subagents`
 - 环境变量：trust、并发、嵌套深度、模型作用域、成本/token 预算、审计开关、artifact 目录
 
 `acceptance: false` 是模型可控参数，但只有宿主设置 `PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE=true` 时才生效。
@@ -71,6 +71,7 @@ pi 工具调用
 3. **写锁**：只读任务不取；写任务在同一仓库内串行，进程内 limiter + 跨进程文件锁。写任务按 `tools` 含 `edit`/`write` 推断，`bash` 写操作不参与推断，需要显式 `writes: true`。本机存活进程的锁不会因持锁时间长被抢；仅 PID 不存在或跨主机超时清理
 4. **worktree**：独立工作树，跳过写锁；派发时自动清理已退出进程留下的 clean 残留，dirty 保留
 5. **codemode**：不从父会话继承；agent 或调用参数显式启用才加入。未启用时用 `--exclude-tools codemode` 覆盖 settings；MCP 使用 codemode exposure 时仍会自动激活，需在 `mcp.json` 设 `autoEnableCodemode: false` 才能严格关闭
+6. **forkTurns**：派发时从当前分支取 user/assistant 文本快照，最多 12 KiB；不包含 system prompt、工具结果或工具调用
 
 获取顺序：写锁 → per-agent → 共享池。排队期间取消会立即退出。
 

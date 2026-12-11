@@ -214,6 +214,12 @@ test("11c. 提示词要求每次委派判断 codemode", () => {
 	assert.match(text, /parallel|per task|per step/i, "必须覆盖 parallel/chain 的逐步判断");
 });
 
+test("11d. 提示词要求 forkTurns 默认自包含", () => {
+	const text = [subagentTool.promptSnippet, subagentTool.description, ...subagentTool.promptGuidelines].join("\n");
+	assert.match(text, /forkTurns/i, "必须提到 forkTurns");
+	assert.match(text, /self-contained|sensitive/i, "必须说明默认自包含与敏感性");
+});
+
 test("11b. 无 agent 时给出创建指引", () => {
 	const empty = indexModule.formatAvailableAgents([]);
 	assert.match(empty, /未发现 agent/);

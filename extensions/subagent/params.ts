@@ -4,6 +4,7 @@ import { Type, type Static } from "typebox";
 import type { AgentScope } from "./agents.js";
 import { THINKING_LEVELS } from "./model-config.js";
 import { DEFAULT_CHAIN_TIMEOUT_MS, DEFAULT_MAX_OUTPUT_CHARS, DEFAULT_MAX_PREVIOUS_CHARS, DEFAULT_TIMEOUT_MS, MAX_CHAIN_TIMEOUT_MS, MAX_TIMEOUT_MS, MIN_TIMEOUT_MS } from "./constants.js";
+import { MAX_FORK_TURNS } from "./parent-context.js";
 import { formatDuration } from "./format.js";
 
 const TaskThinkingSchema = StringEnum(THINKING_LEVELS, {
@@ -22,6 +23,15 @@ const CodemodeSchema = Type.Optional(
 	}),
 );
 
+const ForkTurnsSchema = Type.Optional(
+	Type.Integer({
+		minimum: 0,
+		maximum: MAX_FORK_TURNS,
+		description:
+			`带多少轮父会话上下文（最近 N 个用户消息，0 表示不带）；省略时使用 agent 的 forkTurns。只包含 user/assistant 文本与压缩摘要，不包含工具结果。`,
+	}),
+);
+
 const TaskItem = Type.Object({
 	agent: Type.Optional(Type.String({ description: "Name of the agent to invoke" })),
 	agentTags: Type.Optional(AgentTagsSchema),
@@ -29,6 +39,7 @@ const TaskItem = Type.Object({
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
 	thinking: Type.Optional(TaskThinkingSchema),
 	codemode: CodemodeSchema,
+	forkTurns: ForkTurnsSchema,
 });
 
 const ChainItem = Type.Object({
@@ -44,6 +55,7 @@ const ChainItem = Type.Object({
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
 	thinking: Type.Optional(TaskThinkingSchema),
 	codemode: CodemodeSchema,
+	forkTurns: ForkTurnsSchema,
 });
 
 const AgentScopeSchema = StringEnum(["user", "project", "both"] as const, {
@@ -84,6 +96,7 @@ export const SubagentParams = Type.Object({
 	chain: Type.Optional(Type.Array(ChainItem, { description: "Array of {agent, task} for sequential execution" })),
 	agentScope: Type.Optional(AgentScopeSchema),
 	codemode: CodemodeSchema,
+	forkTurns: ForkTurnsSchema,
 	confirmProjectAgents: Type.Optional(
 		Type.Boolean({
 			description:

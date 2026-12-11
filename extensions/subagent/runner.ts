@@ -270,6 +270,7 @@ async function runSingleAgentUnqueued(
 		const boundedSystemPrompt = [
 			agent.systemPrompt.trim(),
 			preloaded?.text,
+			controls.parentContext,
 			buildSubagentOutputPolicy(maxOutputChars),
 		]
 			.filter(Boolean)
