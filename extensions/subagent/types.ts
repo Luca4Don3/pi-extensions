@@ -100,6 +100,8 @@ export interface RunControls {
 	parentContext?: string;
 	/** 持久化子会话；后台/续聊使用。未设置时传 --no-session。 */
 	session?: { id: string; dir: string };
+	/** 当前后台 job ID；写入子进程环境，供嵌套 job 建立父子关系。 */
+	jobId?: string;
 }
 
 /**

@@ -306,7 +306,7 @@ async function runSingleAgentUnqueued(
 				shell: false,
 				stdio: ["pipe", "pipe", "pipe"],
 				// 每层深度 +1；本 agent 的白名单随环境传给下一层。
-				env: buildChildEnvironment(agent, depth),
+				env: buildChildEnvironment(agent, depth, process.env, controls.jobId),
 			});
 			// 任务经 stdin 传入：不占用命令行参数长度上限，也不出现在进程列表里。
 			// 子进程提前退出时写入会产生 EPIPE，退出码与 stderr 才是权威结果。

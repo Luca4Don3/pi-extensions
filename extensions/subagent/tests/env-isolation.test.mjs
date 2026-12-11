@@ -14,7 +14,7 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url);
 const agentsModule = await jiti.import(new URL("../agents.ts", import.meta.url).pathname);
 const indexModule = await jiti.import(new URL("../index.ts", import.meta.url).pathname);
-const { buildChildEnvironment, DEPTH_ENV, ALLOWED_AGENTS_ENV } = indexModule;
+const { buildChildEnvironment, DEPTH_ENV, ALLOWED_AGENTS_ENV, JOB_ID_ENV } = indexModule;
 
 test("buildChildEnvironment 移除 unsetEnv 中的变量", () => {
 	const env = buildChildEnvironment(
@@ -117,4 +117,11 @@ test("真实子进程看不到 unsetEnv 中的变量", async () => {
 		restore();
 		delete process.env.TEST_SECRET;
 	}
+});
+
+test("buildChildEnvironment 传递 jobId 且深度递增", () => {
+	const env = buildChildEnvironment({ allowedSubagents: ["scout"] }, 2, {}, "bg-test-1");
+	assert.equal(env[JOB_ID_ENV], "bg-test-1");
+	assert.equal(env[DEPTH_ENV], "3");
+	assert.equal(env[ALLOWED_AGENTS_ENV], "scout");
 });

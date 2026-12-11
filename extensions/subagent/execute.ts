@@ -450,6 +450,7 @@ export async function executeSubagent(
 					codemode: params.codemode,
 					parentContext: getForkContext(selectedAgent, params.forkTurns),
 					session: { id: job.sessionId, dir: job.sessionDir },
+					jobId: job.id,
 				};
 				job.promise = runSingleAgent(
 					ctx.cwd,

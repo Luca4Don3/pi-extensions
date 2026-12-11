@@ -24,6 +24,7 @@ import { cancelAllBackgroundJobs } from "./background.js";
 export {
 	ALLOWED_AGENTS_ENV,
 	DEPTH_ENV,
+	JOB_ID_ENV,
 	MAX_DEPTH_ENV,
 	SKIP_ACCEPTANCE_ENV,
 	TRUST_PROJECT_AGENTS_ENV,
