@@ -154,7 +154,12 @@ async function runSingleAgentUnqueued(
 		Math.min(MAX_TIMEOUT_MS, Math.floor(controls.timeoutMs ?? agent.timeoutMs ?? DEFAULT_TIMEOUT_MS)),
 	);
 
-	const args: string[] = ["--mode", "json", "-p", "--no-session"];
+	const args: string[] = ["--mode", "json", "-p"];
+	if (controls.session) {
+		args.push("--session-id", controls.session.id, "--session-dir", controls.session.dir);
+	} else {
+		args.push("--no-session");
+	}
 	// 子代理默认不加载技能；显式声明 skills: inherit 时才继承。
 	if (agent.skills !== "inherit") args.push("--no-skills");
 	args.push("--no-prompt-templates");

@@ -15,6 +15,7 @@ function statusLabel(job: BackgroundJob): string {
 	if (job.status === "running") return "running";
 	if (job.status === "completed") return "completed";
 	if (job.status === "cancelled") return "cancelled";
+	if (job.status === "interrupted") return "interrupted";
 	return `failed${job.error ? `: ${job.error}` : ""}`;
 }
 
@@ -26,12 +27,14 @@ function formatJob(job: BackgroundJob, includeOutput = false): string {
 	];
 	if (!includeOutput) return lines.join("\n");
 	if (job.error) lines.push(`  error: ${job.error}`);
-	if (job.result) {
-		const output = getFinalOutput(job.result.messages);
-		const compact = compactText(output, 3000, "background output") || "(no output)";
-		lines.push("", withArtifactNote(compact, job.result));
-		if (job.result.failureKind) lines.push("", `failureKind: ${job.result.failureKind}`);
-	}
+	const output = job.result
+		? getFinalOutput(job.result.messages)
+		: (job.resultText ?? "");
+	const compact = compactText(output, 3000, "background output") || "(no output)";
+	lines.push("", job.result ? withArtifactNote(compact, job.result) : compact);
+	const failureKind = job.result?.failureKind ?? job.failureKind;
+	if (failureKind) lines.push("", `failureKind: ${failureKind}`);
+	if (!job.result && job.artifactPath) lines.push("", `artifact: ${job.artifactPath}`);
 	return lines.join("\n");
 }
 

@@ -11,8 +11,12 @@ import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
 const indexModule = await jiti.import(new URL("../index.ts", import.meta.url).pathname);
+const backgroundModule = await jiti.import(new URL("../background.ts", import.meta.url).pathname);
 
 const dir = fs.mkdtempSync(join(resolve(".temp"), "subagent-background-"));
+process.env.PI_SUBAGENT_JOB_DIR = join(dir, "jobs");
+const argvFile = join(dir, "argv.json");
+process.env.BG_ARGV_FILE = argvFile;
 const agentsDir = join(dir, ".pi", "agents");
 fs.mkdirSync(agentsDir, { recursive: true });
 fs.writeFileSync(
@@ -58,6 +62,8 @@ after(() => {
 	process.argv[1] = previousArgv1;
 	fs.rmSync(dir, { recursive: true, force: true });
 	fs.rmSync(join(tmpdir(), "pi-subagent-outputs", "test-session-background"), { recursive: true, force: true });
+	delete process.env.BG_ARGV_FILE;
+	delete process.env.PI_SUBAGENT_JOB_DIR;
 });
 const invoke = (args) =>
 	subagentTool.execute("id", { agent: "bg", task: "t", agentScope: "project", confirmProjectAgents: true, ...args }, undefined, undefined, ctx);
@@ -109,4 +115,85 @@ test("cancel 请求会终止运行中的后台任务", async () => {
 	} finally {
 		restore();
 	}
+});
+
+test("taskId 续聊复用同一个子会话", async () => {
+	const argvScript = `const fs=require("node:fs");fs.writeFileSync(process.env.BG_ARGV_FILE, JSON.stringify(process.argv));${delayedMessage("RESUMED", 120)}`;
+	const restore = withScript(argvScript);
+	try {
+		const started = await invoke({ background: true });
+		const jobId = /bg-[a-z0-9]+/.exec(started.content[0].text)?.[0];
+		assert.ok(jobId);
+		await jobs({ action: "wait", jobId, timeoutMs: 5000 });
+		const firstArgv = JSON.parse(fs.readFileSync(argvFile, "utf8"));
+		const firstSession = firstArgv[firstArgv.indexOf("--session-id") + 1];
+		assert.ok(firstSession);
+		const resumed = await subagentTool.execute(
+			"id",
+			{ taskId: jobId, task: "follow up", agentScope: "project", confirmProjectAgents: true },
+			undefined,
+			undefined,
+			ctx,
+		);
+		assert.match(resumed.content[0].text, /RESUMED/);
+		const secondArgv = JSON.parse(fs.readFileSync(argvFile, "utf8"));
+		assert.equal(secondArgv[secondArgv.indexOf("--session-id") + 1], firstSession);
+	} finally {
+		restore();
+	}
+});
+
+test("后台任务同样受项目 agent 确认约束", async () => {
+	const before = notifications.length;
+	const result = await subagentTool.execute(
+		"id",
+		{ agent: "bg", task: "t", agentScope: "project", confirmProjectAgents: true, background: true },
+		undefined,
+		undefined,
+		{ ...ctx, hasUI: false },
+	);
+	assert.equal(result.isError, true);
+	assert.match(result.content[0].text, /需要确认|没有可用 UI/);
+	assert.equal(notifications.length, before);
+});
+
+test("job 元数据可从磁盘恢复并标记旧运行任务为 interrupted", async () => {
+	const restore = withScript(delayedMessage("PERSISTED", 100));
+	try {
+		const started = await invoke({ background: true });
+		const jobId = /bg-[a-z0-9]+/.exec(started.content[0].text)?.[0];
+		assert.ok(jobId);
+		await jobs({ action: "wait", jobId, timeoutMs: 5000 });
+		backgroundModule.reloadBackgroundJobsForTests();
+		const loaded = backgroundModule.getBackgroundJob(jobId);
+		assert.ok(loaded);
+		assert.equal(loaded.status, "completed");
+		assert.match(loaded.resultText, /PERSISTED/);
+		assert.ok(loaded.sessionId);
+	} finally {
+		restore();
+	}
+});
+
+test("加载时把旧 running 记录标记为 interrupted", () => {
+	const jobDir = join(dir, "jobs");
+	fs.mkdirSync(jobDir, { recursive: true });
+	const id = "bg-interrupted-check";
+	fs.writeFileSync(
+		join(jobDir, `${id}.json`),
+		JSON.stringify({
+			id,
+			agent: "bg",
+			task: "old",
+			cwd: dir,
+			sessionId: "sub-old",
+			sessionDir: join(jobDir, "sessions", id),
+			startedAt: Date.now(),
+			status: "running",
+		}),
+	);
+	backgroundModule.reloadBackgroundJobsForTests();
+	const loaded = backgroundModule.getBackgroundJob(id);
+	assert.ok(loaded);
+	assert.equal(loaded.status, "interrupted");
 });

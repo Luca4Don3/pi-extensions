@@ -102,6 +102,13 @@ export const SubagentParams = Type.Object({
 			description: "在后台启动子代理并立即返回 jobId；仅支持 single。完成后会发送一条通知。",
 		}),
 	),
+	taskId: Type.Optional(
+		Type.String({
+			minLength: 1,
+			description:
+				"恢复一个后台 job 的子会话（来自 background 返回的 jobId）；只支持 single，需同时提供 task。",
+		}),
+	),
 	confirmProjectAgents: Type.Optional(
 		Type.Boolean({
 			description:

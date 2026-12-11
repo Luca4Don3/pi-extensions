@@ -98,6 +98,8 @@ export interface RunControls {
 	codemode?: boolean;
 	/** 注入子代理系统提示的父会话上下文快照。 */
 	parentContext?: string;
+	/** 持久化子会话；后台/续聊使用。未设置时传 --no-session。 */
+	session?: { id: string; dir: string };
 }
 
 /**
