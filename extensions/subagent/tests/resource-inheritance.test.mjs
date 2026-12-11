@@ -27,6 +27,7 @@ writeAgent("default-res", "tools: read\n");
 writeAgent("nested", "tools: read, subagent\nextensions: none\n");
 writeAgent("fork-context", "tools: read\nforkTurns: 1\n");
 writeAgent("git-status", "tools: read\ngitStatus: true\n");
+writeAgent("named-skills", "tools: read\nskills: [skills/foo, skills/bar]\n");
 
 test("frontmatter 解析三种资源开关", () => {
 	const { agents } = agentsModule.discoverAgents(dir, "project");
@@ -188,6 +189,21 @@ test("gitStatus 将当前仓库快照注入系统提示", async () => {
 	try {
 		const r = await invoke("git-status");
 		assert.match(r.content[0].text, /git-ok/);
+	} finally {
+		restore();
+	}
+});
+
+test("skills 数组预加载指定技能路径", async () => {
+	const restore = withScript(argvScript);
+	try {
+		const r = await invoke("named-skills");
+		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
+		assert.ok(argv.includes("--no-skills"));
+		const skillIndexes = argv.map((arg, index) => (arg === "--skill" ? index : -1)).filter((index) => index >= 0);
+		assert.equal(skillIndexes.length, 2);
+		assert.equal(argv[skillIndexes[0] + 1], join(dir, "skills/foo"));
+		assert.equal(argv[skillIndexes[1] + 1], join(dir, "skills/bar"));
 	} finally {
 		restore();
 	}

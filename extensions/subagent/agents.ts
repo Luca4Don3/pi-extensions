@@ -64,8 +64,8 @@ export interface AgentConfig {
 	forkTurns?: number | "all";
 	/** 是否继承项目/全局 AGENTS.md；false 时传 --no-context-files。 */
 	inheritContextFiles?: boolean;
-	/** 技能继承：inherit 时不传 --no-skills；未设置表示不加载。 */
-	skills?: "inherit";
+	/** 技能：inherit 继承宿主发现，路径数组预加载指定技能；未设置表示不加载。 */
+	skills?: "inherit" | string[];
 	/** 扩展加载：none 时传 --no-extensions；未设置表示继承。 */
 	extensions?: "none";
 	systemPrompt: string;
@@ -182,9 +182,13 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 			inheritContextFilesRaw !== undefined && String(inheritContextFilesRaw).toLowerCase() === "false"
 				? false
 				: undefined;
-		const skillsRaw = frontmatter.skills;
-		const skills =
-			typeof skillsRaw === "string" && skillsRaw.trim().toLowerCase() === "inherit" ? "inherit" : undefined;
+		const skillsRaw = raw.skills;
+		let skills: "inherit" | string[] | undefined;
+		if (typeof skillsRaw === "string" && skillsRaw.trim().toLowerCase() === "inherit") {
+			skills = "inherit";
+		} else {
+			skills = readStringList(skillsRaw);
+		}
 		const extensionsRaw = frontmatter.extensions;
 		const extensions =
 			typeof extensionsRaw === "string" && extensionsRaw.trim().toLowerCase() === "none" ? "none" : undefined;

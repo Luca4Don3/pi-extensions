@@ -390,7 +390,7 @@ agent frontmatter 字段见下一节。
 | `verifyTimeoutMs` | 可选；验收命令超时毫秒数，默认 5 分钟，最大 15 分钟 |
 | `unsetEnv` | 可选，逗号分隔；仅从子代理进程环境移除，不影响 `verify` 命令 |
 | `inheritContextFiles` | 可选；`false` 时不加载项目/全局 `AGENTS.md` |
-| `skills` | 可选；`inherit` 继承宿主技能，默认不加载 |
+| `skills` | 可选；`inherit` 继承宿主技能；数组预加载指定技能路径（相对 cwd），默认不加载 |
 | `extensions` | 可选；`none` 禁用扩展（与 `tools` 含 `subagent` 冲突时忽略） |
 | `model` | 可选；该 agent 的默认模型，`inherit` 表示父会话模型；调用参数可覆盖 |
 | `timeoutMs` | 可选；该 agent 的默认运行超时，调用参数可覆盖 |
@@ -418,7 +418,7 @@ agent frontmatter 字段见下一节。
 
 未启用时，runner 会传 `--exclude-tools codemode`，覆盖 `settings.json` 的 `+codemode`。**MCP 是例外**：Pi 的 MCP 扩展在连接使用 `codemode` exposure 的服务器时会自行激活 codemode，`--exclude-tools` 无法阻止；要严格关闭，需要在 `mcp.json` 设置 `"autoEnableCodemode": false`，或在该子代理禁用 MCP。`tools: none` 优先于 `codemode: true`，没有工具时不会启用 codemode。建议按最小权限声明：只读用 `read, grep, find, ls`；需要跑测试再加 `bash`；只有需要改文件的角色才给 `edit, write`。`bash` 仍可执行任意命令，权限边界要靠角色和任务约束。
 
-资源继承：子进程默认读取项目/全局 `AGENTS.md`、加载宿主扩展，但不加载技能。可按 agent 调整：`inheritContextFiles: false` 隔离写给主代理的项目规则，适合纯侦查/分类；`skills: inherit` 让研究型 agent 使用宿主技能；`extensions: none` 减少启动开销与工具面，但 `tools` 含 `subagent` 时会忽略（否则嵌套不可用）；未声明 `tools` 时仍会禁用扩展，嵌套不可用。
+资源继承：子进程默认读取项目/全局 `AGENTS.md`、加载宿主扩展，但不加载技能。可按 agent 调整：`inheritContextFiles: false` 隔离写给主代理的项目规则，适合纯侦查/分类；`skills: inherit` 让研究型 agent 使用宿主技能；`skills: [path/to/skill]` 显式预加载指定技能路径（与 `--no-skills` 一起使用，显式路径仍会加载）；`extensions: none` 减少启动开销与工具面，但 `tools` 含 `subagent` 时会忽略（否则嵌套不可用）；未声明 `tools` 时仍会禁用扩展，嵌套不可用。
 
 插件内置一组最小角色，作为最低优先级默认值；用户或项目同名定义会覆盖它们。内置定义位于 `extensions/subagent/agents/`，安装后即可使用，无需复制。
 

@@ -121,6 +121,7 @@ function formatAgent(agent: AgentConfig, builtinNames: readonly string[] = []): 
 	if (agent.denyTaskPatterns?.length) parts.push(`denyTaskPatterns=${agent.denyTaskPatterns.length}`);
 	if (agent.source !== "builtin" && builtinNames.includes(agent.name)) parts.push("覆盖 builtin");
 	if (agent.skills === "inherit") parts.push("skills=inherit");
+	else if (agent.skills?.length) parts.push(`skills=${agent.skills.join(",")}`);
 	if (agent.inheritContextFiles === false) parts.push("context=none");
 	if (agent.extensions === "none") parts.push("extensions=none");
 	return parts.join(" · ");
