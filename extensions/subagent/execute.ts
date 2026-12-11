@@ -34,6 +34,8 @@ import { getFinalOutput } from "./message-output.js";
 import { mapWithConcurrencyLimit } from "./concurrency.js";
 import { resolveModelConfig, type ResolvedModelConfig } from "./model-config.js";
 import { buildParentContext } from "./parent-context.js";
+import { completeBackgroundJob, createBackgroundJob, failBackgroundJob } from "./background.js";
+import { notifyBackgroundJob } from "./background-tool.js";
 
 type ResolvedTaskItem = Omit<NonNullable<SubagentParamsType["tasks"]>[number], "agent"> & { agent: string };
 type ResolvedChainItem = Omit<NonNullable<SubagentParamsType["chain"]>[number], "agent"> & { agent: string };
@@ -314,6 +316,67 @@ export async function executeSubagent(
 						{
 							type: "text",
 							text: `Invalid parameters. Provide exactly one mode.\nAvailable agents: ${available}`,
+						},
+					],
+					details: makeDetails("single")([]),
+				};
+			}
+
+			if (params.background) {
+				if (hasTasks || hasChain) {
+					return {
+						content: [{ type: "text", text: "background 仅支持 single 模式；parallel/chain 请使用前台等待。" }],
+						details: makeDetails("single")([]),
+						isError: true,
+					};
+				}
+				if (!selectedAgent || !params.task) {
+					return {
+						content: [{ type: "text", text: "background 需要 agent + task。" }],
+						details: makeDetails("single")([]),
+						isError: true,
+					};
+				}
+				const job = createBackgroundJob(selectedAgent, params.task);
+				const backgroundControls = {
+					recordUsage,
+					timeoutMs: resolveTimeout(selectedAgent),
+					sessionId,
+					exec: execAcceptance,
+					skipAcceptance,
+					worktree: params.worktree,
+					maxTurns: resolveMaxTurns(selectedAgent),
+					codemode: params.codemode,
+					parentContext: getForkContext(selectedAgent, params.forkTurns),
+				};
+				job.promise = runSingleAgent(
+					ctx.cwd,
+					agents,
+					selectedAgent,
+					params.task,
+					params.cwd,
+					undefined,
+					job.controller.signal,
+					undefined,
+					makeDetails("single"),
+					modelConfigs[0],
+					getAgentOutputLimit(selectedAgent),
+					backgroundControls,
+				)
+					.then((result) => {
+						addUsage(spent, result.usage);
+						completeBackgroundJob(job, result);
+						notifyBackgroundJob(pi, job);
+					})
+					.catch((error) => {
+						failBackgroundJob(job, error);
+						notifyBackgroundJob(pi, job);
+					});
+				return {
+					content: [
+						{
+							type: "text",
+							text: `后台 subagent 已启动：${job.id}（${selectedAgent}）。用 subagent-jobs 查询状态或等待结果；完成后会收到通知。`,
 						},
 					],
 					details: makeDetails("single")([]),

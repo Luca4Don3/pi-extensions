@@ -16,8 +16,10 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { cleanupArtifacts } from "./artifact.js";
 import { registerAuditCommand, registerDoctorCommand } from "./commands.js";
 import { executeSubagent } from "./execute.js";
-import { SubagentParams } from "./params.js";
+import { BackgroundJobsParams, SubagentParams } from "./params.js";
 import { renderCall, renderResult } from "./render.js";
+import { executeBackgroundJobs } from "./background-tool.js";
+import { cancelAllBackgroundJobs } from "./background.js";
 
 export {
 	ALLOWED_AGENTS_ENV,
@@ -67,6 +69,7 @@ export default function (pi: ExtensionAPI) {
 			"For every subagent call, decide codemode explicitly: enable it for broad exploration, many independent tool calls, or large outputs that a script should filter; leave it off for narrow tasks. The parent session's codemode state does not apply to the subagent.",
 			"Keep subagent tasks self-contained by default. Set forkTurns only when the child genuinely needs recent parent context; it can include sensitive conversation text.",
 			"If a subagent returns an unclear or insufficient summary, re-run it with a narrower task instead of guessing from the summary.",
+			"Use background only for independent long-running work; do not poll. Rely on the completion notification or subagent-jobs wait. Background supports only single mode.",
 			"Subagents run locally without SSH access; remote deployment and server operations belong in the main session.",
 		],
 
@@ -77,6 +80,35 @@ export default function (pi: ExtensionAPI) {
 		renderCall,
 		renderResult,
 	});
+
+	pi.registerTool({
+		name: "subagent-jobs",
+		label: "Subagent Jobs",
+		description: [
+			"Inspect or control background subagents started with subagent background:true.",
+			"Actions: list, status, wait, cancel. Use wait only when you need the result before continuing; otherwise rely on the completion notification.",
+		].join("\n"),
+		promptSnippet: "Inspect, wait for, or cancel background subagents",
+		promptGuidelines: [
+			"Do not poll a background subagent. Use subagent-jobs wait (bounded timeout) when its result is needed, or continue other work and let the completion notification arrive.",
+		],
+		parameters: BackgroundJobsParams,
+		execute: async (_toolCallId, params) => {
+			const result = await executeBackgroundJobs(params);
+			return {
+				content: [{ type: "text" as const, text: result.text }],
+				details: { action: params.action, jobId: params.jobId },
+				isError: result.isError,
+			};
+		},
+	});
+
+	// 当前进程退出时取消后台任务，避免留下孤儿进程。
+	if (typeof pi.on === "function") {
+		pi.on("session_shutdown", () => {
+			cancelAllBackgroundJobs();
+		});
+	}
 
 	registerDoctorCommand(pi);
 	registerAuditCommand(pi);

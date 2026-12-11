@@ -1,0 +1,115 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+	cancelBackgroundJob,
+	getBackgroundJob,
+	listBackgroundJobs,
+	type BackgroundJob,
+} from "./background.js";
+import { compactText, withArtifactNote } from "./format.js";
+import { getFinalOutput } from "./message-output.js";
+import type { BackgroundJobsParamsType } from "./params.js";
+
+const DEFAULT_WAIT_TIMEOUT_MS = 300_000;
+
+function statusLabel(job: BackgroundJob): string {
+	if (job.status === "running") return "running";
+	if (job.status === "completed") return "completed";
+	if (job.status === "cancelled") return "cancelled";
+	return `failed${job.error ? `: ${job.error}` : ""}`;
+}
+
+function formatJob(job: BackgroundJob, includeOutput = false): string {
+	const elapsed = ((job.finishedAt ?? Date.now()) - job.startedAt) / 1000;
+	const lines = [
+		`- ${job.id} · ${job.agent} · ${statusLabel(job)} · ${elapsed.toFixed(1)}s`,
+		`  task: ${job.task.replace(/\s+/g, " ").trim().slice(0, 160)}`,
+	];
+	if (!includeOutput) return lines.join("\n");
+	if (job.error) lines.push(`  error: ${job.error}`);
+	if (job.result) {
+		const output = getFinalOutput(job.result.messages);
+		const compact = compactText(output, 3000, "background output") || "(no output)";
+		lines.push("", withArtifactNote(compact, job.result));
+		if (job.result.failureKind) lines.push("", `failureKind: ${job.result.failureKind}`);
+	}
+	return lines.join("\n");
+}
+
+function requireJob(id: string | undefined): BackgroundJob | string {
+	if (!id) return "必须提供 jobId。";
+	const job = getBackgroundJob(id);
+	return job ?? `未找到后台任务：${id}`;
+}
+
+async function waitForJob(job: BackgroundJob, timeoutMs: number): Promise<void> {
+	if (job.status !== "running" || !job.promise) return;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			job.promise,
+			new Promise<void>((resolve) => {
+				timer = setTimeout(resolve, Math.max(100, Math.floor(timeoutMs)));
+			}),
+		]);
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}
+
+/** 执行 `subagent-jobs` 的四种动作。 */
+export async function executeBackgroundJobs(
+	params: BackgroundJobsParamsType,
+): Promise<{ text: string; isError: boolean }> {
+	if (params.action === "list") {
+		const jobs = listBackgroundJobs();
+		if (jobs.length === 0) return { text: "没有后台 subagent 任务。", isError: false };
+		return { text: `后台任务（${jobs.length}）：\n${jobs.map((job) => formatJob(job)).join("\n")}`, isError: false };
+	}
+	const job = requireJob(params.jobId);
+	if (typeof job === "string") return { text: job, isError: true };
+	if (params.action === "status") {
+		return { text: formatJob(job, true), isError: job.status === "failed" };
+	}
+	if (params.action === "cancel") {
+		const cancelled = cancelBackgroundJob(job.id);
+		return {
+			text: cancelled
+				? `已请求取消 ${job.id}；用 status/wait 确认最终状态。`
+				: `${job.id} 当前不是运行中状态（${job.status}）。`,
+			isError: !cancelled,
+		};
+	}
+	const timeoutMs = params.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
+	await waitForJob(job, timeoutMs);
+	return {
+		text: formatJob(job, true),
+		isError: job.status === "failed",
+	};
+}
+
+/** 完成通知：以 custom message 进入父会话，空闲时可触发一轮响应。 */
+export function notifyBackgroundJob(pi: ExtensionAPI, job: BackgroundJob): void {
+	if (typeof pi.sendMessage !== "function") return;
+	const output = job.result ? compactText(getFinalOutput(job.result.messages), 3000, "background output") : "";
+	const text = [
+		`[后台 subagent ${job.id} · ${job.agent} · ${job.status}]`,
+		job.error ? `错误：${job.error}` : output || "(无输出)",
+		"",
+		`可用 subagent-jobs 查看：{ "action": "status", "jobId": "${job.id}" }`,
+	].join("\n");
+	try {
+		void Promise.resolve(
+			pi.sendMessage(
+				{
+					customType: "subagent-background",
+					content: text,
+					display: true,
+					details: { jobId: job.id, agent: job.agent, status: job.status },
+				},
+				{ triggerTurn: true, deliverAs: "followUp" },
+			),
+		).catch(() => {});
+	} catch {
+		// 通知失败不影响任务结果；仍可通过 subagent-jobs 查询。
+	}
+}

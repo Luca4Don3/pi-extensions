@@ -1,0 +1,112 @@
+/**
+ * 后台 subagent 与 subagent-jobs 工具测试（离线，子进程用脚本模拟）。
+ */
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import test, { after } from "node:test";
+import { createJiti } from "jiti";
+
+const jiti = createJiti(import.meta.url);
+const indexModule = await jiti.import(new URL("../index.ts", import.meta.url).pathname);
+
+const dir = fs.mkdtempSync(join(resolve(".temp"), "subagent-background-"));
+const agentsDir = join(dir, ".pi", "agents");
+fs.mkdirSync(agentsDir, { recursive: true });
+fs.writeFileSync(
+	join(agentsDir, "bg.md"),
+	`---\nname: bg\ndescription: background fixture\ntools: read\n---\nReturn a short result.\n`,
+);
+
+const tools = [];
+const notifications = [];
+indexModule.default({
+	registerTool: (tool) => tools.push(tool),
+	getThinkingLevel: () => "medium",
+	registerCommand: () => {},
+	on: () => {},
+	exec: async () => ({ code: 0, stdout: "", stderr: "", killed: false }),
+	sendMessage: async (message, options) => {
+		notifications.push({ message, options });
+	},
+});
+const subagentTool = tools.find((tool) => tool.name === "subagent");
+const jobsTool = tools.find((tool) => tool.name === "subagent-jobs");
+assert.ok(subagentTool);
+assert.ok(jobsTool);
+
+const ctx = {
+	cwd: dir,
+	model: { provider: "test", id: "offline" },
+	thinkingLevel: "medium",
+	hasUI: true,
+	ui: { confirm: async () => true },
+	sessionManager: { getSessionId: () => "test-session-background" },
+};
+const previousArgv1 = process.argv[1];
+function withScript(code) {
+	const script = join(dir, `child-${Math.random().toString(36).slice(2)}.cjs`);
+	fs.writeFileSync(script, code);
+	process.argv[1] = script;
+	return () => {
+		process.argv[1] = previousArgv1;
+	};
+}
+after(() => {
+	process.argv[1] = previousArgv1;
+	fs.rmSync(dir, { recursive: true, force: true });
+	fs.rmSync(join(tmpdir(), "pi-subagent-outputs", "test-session-background"), { recursive: true, force: true });
+});
+const invoke = (args) =>
+	subagentTool.execute("id", { agent: "bg", task: "t", agentScope: "project", confirmProjectAgents: true, ...args }, undefined, undefined, ctx);
+const jobs = (args) => jobsTool.execute("id", args, undefined, undefined, ctx);
+const delayedMessage = (text, ms) =>
+	`setTimeout(()=>{console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:${JSON.stringify(text)}}],usage:{input:1},stopReason:"stop"}}));},${ms});`;
+
+test("background 立即返回 jobId，wait 取得结果并发送通知", async () => {
+	const restore = withScript(delayedMessage("BG_DONE", 250));
+	try {
+		const started = await invoke({ background: true });
+		assert.match(started.content[0].text, /bg-[a-z0-9]+/);
+		const jobId = /bg-[a-z0-9]+/.exec(started.content[0].text)?.[0];
+		assert.ok(jobId);
+		const running = await jobs({ action: "status", jobId });
+		assert.match(running.content[0].text, /running|completed/);
+		const waited = await jobs({ action: "wait", jobId, timeoutMs: 5000 });
+		assert.match(waited.content[0].text, /BG_DONE/);
+		assert.match(waited.content[0].text, /completed/);
+		assert.ok(notifications.length >= 1);
+		assert.match(notifications[0].message.content, /BG_DONE/);
+		assert.equal(notifications[0].options.triggerTurn, true);
+	} finally {
+		restore();
+	}
+});
+
+test("background + chain 被拒绝", async () => {
+	const result = await invoke({
+		background: true,
+		task: undefined,
+		chain: [{ agent: "bg", task: "a" }],
+	});
+	assert.equal(result.isError, true);
+	assert.match(result.content[0].text, /background 仅支持 single/);
+});
+
+test("cancel 请求会终止运行中的后台任务", async () => {
+	const restore = withScript('process.on("SIGTERM",()=>process.exit(0));setInterval(()=>{},1000);');
+	try {
+		const started = await invoke({ background: true });
+		const jobId = /bg-[a-z0-9]+/.exec(started.content[0].text)?.[0];
+		assert.ok(jobId);
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		const cancelled = await jobs({ action: "cancel", jobId });
+		assert.match(cancelled.content[0].text, /已请求取消/);
+		const waited = await jobs({ action: "wait", jobId, timeoutMs: 5000 });
+		assert.match(waited.content[0].text, /cancelled/);
+	} finally {
+		restore();
+	}
+});
