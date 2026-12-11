@@ -525,9 +525,21 @@ return results.map((result) =>
 | --- | --- | --- |
 | [OpenCode](https://opencode.ai/docs/agents/) | 后台子代理、`sessionID` 语义、`taskId` 续聊、完成通知 | 运行中子任务追加消息；父 Agent 与运行中子会话合流 |
 | [Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents) | `forkTurns` 上下文边界、并发池、嵌套深度、`allowed_subagents` | 完整线程树、`send_message` / `interrupt_agent` / 邮箱、可读 agent 路径与昵称 |
-| DSH PTC | 通过 Pi codemode 直接编排 `tools.subagent`，只回传外层结果 | 自建 typed SDK / `native` / `ptc` / `both` 三种呈现；Pi codemode 已覆盖核心价值 |
+| [Claude Code](https://code.claude.com/docs/en/sub-agents) | markdown agent 定义、独立上下文、per-agent 工具/模型、fork 全量上下文 | agent teams / SendMessage、sibling roster、`SubagentHandback`、named skills 预加载、git 状态快照 |
+| [Roo Code Boomerang](https://roocodeinc.github.io/Roo-Code/features/boomerang-tasks/) | 隔离 subtask、按角色委派、只回摘要、并行调查 | 任务栈/层级 UI、显式完成信号、逐 subtask 审批、orchestrator-only 无工具边界 |
+| [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/handoffs/) | 持久 session、`taskId` 恢复、`outputSchema` 输出校验 | input guardrails / tripwire、handoff input filter、HITL `RunState` 审批 |
+| [Cursor Cloud Agents](https://cursor.com/docs/cloud-agents) | background job、worktree 隔离 | 云端独立 VM、跨仓库 workspace、长期运行与远程环境 |
+| [DSH PTC](https://deepseek-harness.github.io/deepseek-harness/en/reference/subsystems/ptc-runtime) | 通过 Pi codemode 直接编排 `tools.subagent`，只回传外层结果 | 自建 typed SDK / `native` / `ptc` / `both` 三种呈现；Pi codemode 已覆盖核心价值 |
 
-当前定位是**单机、任务型子代理**：优先保证写锁、worktree、预算、审计、验收这些可运维边界，而不是引入长期在线的多 agent 团队。下一步最有价值的是“运行中任务的可控性”：追加指令、单任务中断、任务树/状态流。
+当前定位是**单机、任务型子代理**：优先保证写锁、worktree、预算、审计、验收这些可运维边界，而不是引入长期在线的多 agent 团队。
+
+进一步可学习的方向：
+
+1. **运行中任务控制**：追加指令、单任务中断、状态流；这是 OpenCode/Codex 目前最明显的差距。
+2. **任务层级与完成契约**：`parentJobId`、任务栈、显式 `handback`/完成信号，让父 Agent 能稳定恢复和导航。
+3. **输入护栏**：在 spawn 前做输入校验/tripwire，而不是只校验输出；OpenAI Agents SDK 的 guardrail 模型值得借鉴。
+4. **更细的工具策略**：除 allow-list 外增加 `disallowedTools`、named skills 预加载、git 状态快照。
+5. **云端隔离**：Cursor 的 cloud agents 使用独立环境；当前 worktree 只解决本地并发，不解决远程长任务。
 
 ### Codemode 决策
 
