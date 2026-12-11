@@ -15,6 +15,7 @@ function statusLabel(job: BackgroundJob): string {
 	if (job.status === "running") return "running";
 	if (job.status === "completed") return "completed";
 	if (job.status === "cancelled") return "cancelled";
+	if (job.status === "interrupted") return "interrupted";
 	return `failed${job.error ? `: ${job.error}` : ""}`;
 }
 
