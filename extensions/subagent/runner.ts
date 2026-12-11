@@ -161,8 +161,13 @@ async function runSingleAgentUnqueued(
 	} else {
 		args.push("--no-session");
 	}
-	// 子代理默认不加载技能；显式声明 skills: inherit 时才继承。
-	if (agent.skills !== "inherit") args.push("--no-skills");
+	// 子代理默认不加载技能；inherit 加载宿主发现，路径数组显式预加载。
+	if (agent.skills !== "inherit") {
+		args.push("--no-skills");
+		for (const skill of Array.isArray(agent.skills) ? agent.skills : []) {
+			args.push("--skill", path.resolve(defaultCwd, skill));
+		}
+	}
 	args.push("--no-prompt-templates");
 	// 默认继承项目/全局 AGENTS.md；显式关闭时传 --no-context-files。
 	if (agent.inheritContextFiles === false) args.push("--no-context-files");
