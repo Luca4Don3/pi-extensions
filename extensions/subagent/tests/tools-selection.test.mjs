@@ -32,6 +32,10 @@ writeAgent("list-codemode-explicit", "tools: read, codemode\n");
 writeAgent("no-ext-codemode", "tools: read\ncodemode: true\nextensions: none\n");
 writeAgent("fork-all", "tools: read\nforkTurns: all\n");
 writeAgent("fork-over", "tools: read\nforkTurns: 101\n");
+writeAgent("deny-tools", "tools: read, grep, bash\ndisallowedTools: bash\n");
+writeAgent("deny-inherit", "disallowedTools: [bash, codemode]\n");
+writeAgent("all-denied", "tools: read\ndisallowedTools: read\n");
+writeAgent("guarded", "tools: read\nmaxTaskChars: 20\ndenyTaskPatterns: [secret]\n");
 
 test("frontmatter tools 三种语义", () => {
 	const { agents } = agentsModule.discoverAgents(dir, "project");
@@ -45,6 +49,10 @@ test("frontmatter tools 三种语义", () => {
 	assert.equal(find("read-only")?.codemode, undefined);
 	assert.equal(find("fork-all")?.forkTurns, "all");
 	assert.equal(find("fork-over")?.forkTurns, undefined);
+	assert.deepEqual(find("deny-tools")?.disallowedTools, ["bash"]);
+	assert.deepEqual(find("deny-inherit")?.disallowedTools, ["bash", "codemode"]);
+	assert.equal(find("guarded")?.maxTaskChars, 20);
+	assert.deepEqual(find("guarded")?.denyTaskPatterns, ["secret"]);
 });
 
 test("doctor 区分 none / 继承 / 列表", () => {
@@ -239,4 +247,32 @@ test("启用 codemode 时保留扩展加载", async () => {
 	} finally {
 		restore();
 	}
+});
+
+test("disallowedTools 从 allow-list 移除并支持 inherit", async () => {
+	const restore = withScript(argvScript);
+	try {
+		const explicit = await invoke("deny-tools");
+		const argv = JSON.parse(explicit.details.results[0].messages[0].content[0].text);
+		assert.equal(toolArg(argv), "read,grep");
+		const inherited = await invoke("deny-inherit");
+		const inheritArgv = JSON.parse(inherited.details.results[0].messages[0].content[0].text);
+		assert.equal(toolArg(inheritArgv), undefined);
+		assert.match(excluded(inheritArgv) ?? "", /bash/);
+		assert.match(excluded(inheritArgv) ?? "", /codemode/);
+		const allDenied = await invoke("all-denied");
+		const deniedArgv = JSON.parse(allDenied.details.results[0].messages[0].content[0].text);
+		assert.ok(deniedArgv.includes("--no-tools"));
+	} finally {
+		restore();
+	}
+});
+
+test("maxTaskChars 与 denyTaskPatterns 在启动前拒绝", async () => {
+	const tooLong = await invoke("guarded", { task: "123456789012345678901234" });
+	assert.equal(tooLong.isError, true);
+	assert.match(tooLong.content[0].text, /maxTaskChars|字符上限/);
+	const blocked = await invoke("guarded", { task: "contains SECRET" });
+	assert.equal(blocked.isError, true);
+	assert.match(blocked.content[0].text, /黑名单/);
 });

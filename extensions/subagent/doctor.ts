@@ -115,6 +115,10 @@ function formatAgent(agent: AgentConfig, builtinNames: readonly string[] = []): 
 	if (agent.writes !== undefined) parts.push(`writes=${agent.writes}`);
 	if (agent.codemode !== undefined) parts.push(`codemode=${agent.codemode ? "on" : "off"}`);
 	if (agent.forkTurns !== undefined) parts.push(`forkTurns=${agent.forkTurns}`);
+	if (agent.disallowedTools?.length) parts.push(`disallowed=${agent.disallowedTools.join(",")}`);
+	if (agent.gitStatus) parts.push("gitStatus=on");
+	if (agent.maxTaskChars) parts.push(`maxTaskChars=${agent.maxTaskChars}`);
+	if (agent.denyTaskPatterns?.length) parts.push(`denyTaskPatterns=${agent.denyTaskPatterns.length}`);
 	if (agent.source !== "builtin" && builtinNames.includes(agent.name)) parts.push("覆盖 builtin");
 	if (agent.skills === "inherit") parts.push("skills=inherit");
 	if (agent.inheritContextFiles === false) parts.push("context=none");

@@ -55,6 +55,12 @@ export function lintAgents(
 				message: "codemode 与 extensions: none 冲突；运行时会忽略扩展禁用以保留 codemode。",
 			});
 		}
+		if (agent.codemode === true && agent.disallowedTools?.includes("codemode")) {
+			issues.push({
+				agent: agent.name,
+				message: "codemode: true 与 disallowedTools 含 codemode 冲突；运行时会关闭 codemode。",
+			});
+		}
 		if (agent.codemode === false && agent.tools?.includes("codemode")) {
 			issues.push({
 				agent: agent.name,

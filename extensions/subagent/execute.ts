@@ -266,6 +266,32 @@ export async function executeSubagent(
 				}
 			}
 
+			const validateTaskInput = (agentName: string, task: string): string | undefined => {
+				const config = agents.find((agent) => agent.name === agentName);
+				if (!config) return undefined;
+				if (config.maxTaskChars && task.length > config.maxTaskChars) {
+					return `agent ${agentName} 的任务超过 ${config.maxTaskChars} 字符上限（当前 ${task.length}）。`;
+				}
+				const lower = task.toLowerCase();
+				const blocked = config.denyTaskPatterns?.find((pattern) => lower.includes(pattern.toLowerCase()));
+				if (blocked) return `agent ${agentName} 的任务命中输入黑名单：${blocked}`;
+				return undefined;
+			};
+			const inputChecks: { agent: string; task: string }[] = [];
+			if (hasChain) for (const step of resolvedChain!) inputChecks.push(step);
+			else if (hasTasks) for (const task of resolvedTasks!) inputChecks.push(task);
+			else if (selectedAgent && params.task) inputChecks.push({ agent: selectedAgent, task: params.task });
+			for (const item of inputChecks) {
+				const guardError = validateTaskInput(item.agent, item.task);
+				if (guardError) {
+					return {
+						content: [{ type: "text", text: guardError }],
+						details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
+						isError: true,
+					};
+				}
+			}
+
 			// 信任边界：环境配置非法在使用前显式失败，不回显原值。
 			let hostTrustsProjectAgents = false;
 			try {

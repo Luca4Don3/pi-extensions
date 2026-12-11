@@ -229,10 +229,10 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | --- | --- |
 | 执行 | `single`、`parallel`（最多 8）、`chain`（`{previous}` / `{steps.id}`）、`background`、`taskId` 续聊 |
 | 选择 | 按 `agent` 或 `agentTags`；`user` / `project` / `both`；内置、用户、项目同优先级覆盖 |
-| 上下文 | `forkTurns`、`defaultReads`、`inheritContextFiles`、`skills`、`extensions`、`cwd` |
+| 上下文 | `forkTurns`、`defaultReads`、`gitStatus`、`inheritContextFiles`、`skills`、`extensions`、`cwd` |
 | 模型 | `model`、`:thinking` 后缀、`thinking`、模型作用域、启动前存在性校验、`appendUsage` 用量上报 |
-| 工具与权限 | `tools`、`codemode` 显式启用、`writes`、`allowed_subagents`、嵌套深度、项目 agent 确认 |
-| 可靠性 | 超时、整链时限、`maxTurns`、空回答判失败、`failureKind`、输出上限、JSON / `outputSchema`、`verify` 验收 |
+| 工具与权限 | `tools`、`disallowedTools`、`codemode` 显式启用、`writes`、`allowed_subagents`、嵌套深度、项目 agent 确认 |
+| 可靠性 | 超时、整链时限、`maxTurns`、空回答判失败、`failureKind`、输入护栏、输出上限、JSON / `outputSchema`、`verify` 验收 |
 | 隔离 | 同仓库写锁 + 跨进程锁、opt-in worktree、`unsetEnv`、路径与 symlink 防护 |
 | 观测与运维 | audit、artifact、`/subagent-doctor`、`/subagent-audit`、`subagent-jobs`、进度节流 |
 | 成本 | `PI_SUBAGENT_MAX_COST_USD`、`PI_SUBAGENT_MAX_TOKENS` |
@@ -401,12 +401,16 @@ agent frontmatter 字段见下一节。
 | `writes` | 可选；是否视为写任务；未设置时按 `tools` 含 `edit`/`write` 推断，未声明 `tools` 视为写 |
 | `worktree` | 可选；是否在临时 git worktree 中运行 |
 | `codemode` | 可选；`true` 默认启用 codemode，省略或 `false` 关闭；不会从父会话继承 |
+| `disallowedTools` | 可选；工具黑名单，在 `tools` allow-list 之后移除；继承模式下传给 `--exclude-tools` |
+| `gitStatus` | 可选；`true` 时把当前 git status 快照注入系统提示 |
+| `maxTaskChars` | 可选；任务输入最大字符数，超过后拒绝启动 |
+| `denyTaskPatterns` | 可选；任务输入黑名单（大小写不敏感的纯文本子串） |
 | `forkTurns` | 可选；带最近 N 个用户轮次的父会话上下文，或 `all`；省略表示不带 |
 | `output` | 可选；`json` 时父进程校验最终输出，解析失败标 `failureKind: "schema"` |
 | `outputSchema` | 可选；内联 JSON 或 cwd 相对路径，按 JSON Schema 子集校验输出 |
 | `maxOutputChars` / `maxPreviousChars` | 回传主上下文的压缩上限 |
 
-工具集：`tools` 是启动时传给子进程的允许列表，**不是沙箱**。省略或写 `inherit` 表示继承宿主默认工具（包括扩展工具），但 **codemode 不在此列**：父会话启用了 codemode 不代表子代理会继承。只有以下三种方式会启用 codemode：
+工具集：`tools` 是启动时传给子进程的允许列表，`disallowedTools` 在其后移除工具（支持 inherit 模式）；两者都**不是沙箱**。省略或写 `inherit` 表示继承宿主默认工具（包括扩展工具），但 **codemode 不在此列**：父会话启用了 codemode 不代表子代理会继承。只有以下三种方式会启用 codemode：
 
 1. agent frontmatter `codemode: true`
 2. `tools` 显式包含 `codemode`
@@ -517,6 +521,19 @@ return results.map((result) =>
 
 主 Agent 在 codemode 脚本里可以批量启动 subagent、过滤/汇总结果；子调用仍走完整的 subagent 工具管线。已在 Pi 1.9.1 上实测 `tools.subagent` 返回正常。
 
+### 输入护栏与 git 快照
+
+agent 可以在 spawn 前限制任务输入：
+
+```yaml
+maxTaskChars: 8000
+denyTaskPatterns: ["production", "rm -rf"]
+```
+
+- 超过字符上限或命中纯文本黑名单时，在启动子进程前直接拒绝
+- 匹配大小写不敏感；这是降低误委派的提示层护栏，**不是安全沙箱**，模型可以换措辞绕过
+- `gitStatus: true` 会把 `git status --short --branch` 的快照注入子代理系统提示，非 git 目录自动跳过；快照上限 4 KiB
+
 ### 设计参考与后续方向
 
 这套 subagent 参考了当前主流 Agent 的实现，但没有盲目照搬：
@@ -525,7 +542,7 @@ return results.map((result) =>
 | --- | --- | --- |
 | [OpenCode](https://opencode.ai/docs/agents/) | 后台子代理、`sessionID` 语义、`taskId` 续聊、完成通知 | 运行中子任务追加消息；父 Agent 与运行中子会话合流 |
 | [Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents) | `forkTurns` 上下文边界、并发池、嵌套深度、`allowed_subagents` | 完整线程树、`send_message` / `interrupt_agent` / 邮箱、可读 agent 路径与昵称 |
-| [Claude Code](https://code.claude.com/docs/en/sub-agents) | markdown agent 定义、独立上下文、per-agent 工具/模型、fork 全量上下文 | agent teams / SendMessage、sibling roster、`SubagentHandback`、named skills 预加载、git 状态快照 |
+| [Claude Code](https://code.claude.com/docs/en/sub-agents) | markdown agent 定义、独立上下文、per-agent 工具/模型、fork 全量上下文、`disallowedTools`、git 状态快照 | agent teams / SendMessage、sibling roster、`SubagentHandback`、named skills 预加载 |
 | [Roo Code Boomerang](https://roocodeinc.github.io/Roo-Code/features/boomerang-tasks/) | 隔离 subtask、按角色委派、只回摘要、并行调查 | 任务栈/层级 UI、显式完成信号、逐 subtask 审批、orchestrator-only 无工具边界 |
 | [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/handoffs/) | 持久 session、`taskId` 恢复、`outputSchema` 输出校验 | input guardrails / tripwire、handoff input filter、HITL `RunState` 审批 |
 | [Cursor Cloud Agents](https://cursor.com/docs/cloud-agents) | background job、worktree 隔离 | 云端独立 VM、跨仓库 workspace、长期运行与远程环境 |
@@ -538,7 +555,7 @@ return results.map((result) =>
 1. **运行中任务控制**：追加指令、单任务中断、状态流；这是 OpenCode/Codex 目前最明显的差距。
 2. **任务层级与完成契约**：`parentJobId`、任务栈、显式 `handback`/完成信号，让父 Agent 能稳定恢复和导航。
 3. **输入护栏**：在 spawn 前做输入校验/tripwire，而不是只校验输出；OpenAI Agents SDK 的 guardrail 模型值得借鉴。
-4. **更细的工具策略**：除 allow-list 外增加 `disallowedTools`、named skills 预加载、git 状态快照。
+4. **更细的工具策略**：named skills 预加载、agent teams 的工具继承与通信。
 5. **云端隔离**：Cursor 的 cloud agents 使用独立环境；当前 worktree 只解决本地并发，不解决远程长任务。
 
 ### Codemode 决策

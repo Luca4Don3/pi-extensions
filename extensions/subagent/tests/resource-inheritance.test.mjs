@@ -3,6 +3,7 @@
  */
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -25,6 +26,7 @@ writeAgent("minimal", "tools: read\ninheritContextFiles: false\nskills: inherit\
 writeAgent("default-res", "tools: read\n");
 writeAgent("nested", "tools: read, subagent\nextensions: none\n");
 writeAgent("fork-context", "tools: read\nforkTurns: 1\n");
+writeAgent("git-status", "tools: read\ngitStatus: true\n");
 
 test("frontmatter 解析三种资源开关", () => {
 	const { agents } = agentsModule.discoverAgents(dir, "project");
@@ -173,6 +175,19 @@ test("调用参数 forkTurns: 0 覆盖 agent 默认值", async () => {
 	try {
 		const r = await invoke("fork-context", { forkTurns: 0 });
 		assert.match(r.content[0].text, /fork-missing/);
+	} finally {
+		restore();
+	}
+});
+
+test("gitStatus 将当前仓库快照注入系统提示", async () => {
+	execFileSync("git", ["init", "-q"], { cwd: dir });
+	const restore = withScript(
+		'const fs=require("fs");const i=process.argv.indexOf("--append-system-prompt");const p=fs.readFileSync(process.argv[i+1],"utf8");const text=p.includes("## Git status")?"git-ok":"git-missing";console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text}],usage:{input:1},stopReason:"stop"}}));',
+	);
+	try {
+		const r = await invoke("git-status");
+		assert.match(r.content[0].text, /git-ok/);
 	} finally {
 		restore();
 	}
