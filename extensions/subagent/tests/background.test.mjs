@@ -108,7 +108,7 @@ test("cancel 请求会终止运行中的后台任务", async () => {
 		const jobId = /bg-[a-z0-9]+/.exec(started.content[0].text)?.[0];
 		assert.ok(jobId);
 		await new Promise((resolve) => setTimeout(resolve, 100));
-		const cancelled = await jobs({ action: "cancel", jobId });
+		const cancelled = await jobs({ action: "interrupt", jobId });
 		assert.match(cancelled.content[0].text, /已请求取消/);
 		const waited = await jobs({ action: "wait", jobId, timeoutMs: 5000 });
 		assert.match(waited.content[0].text, /cancelled/);
@@ -196,4 +196,22 @@ test("加载时把旧 running 记录标记为 interrupted", () => {
 	const loaded = backgroundModule.getBackgroundJob(id);
 	assert.ok(loaded);
 	assert.equal(loaded.status, "interrupted");
+});
+
+test("嵌套后台 job 记录 parentJobId", async () => {
+	const previous = process.env.PI_SUBAGENT_JOB_ID;
+	process.env.PI_SUBAGENT_JOB_ID = "bg-parent-test";
+	const restore = withScript(delayedMessage("CHILD", 80));
+	try {
+		const started = await invoke({ background: true });
+		const jobId = /bg-[a-z0-9]+/.exec(started.content[0].text)?.[0];
+		assert.ok(jobId);
+		const job = backgroundModule.getBackgroundJob(jobId);
+		assert.equal(job.parentJobId, "bg-parent-test");
+		await jobs({ action: "wait", jobId, timeoutMs: 5000 });
+	} finally {
+		restore();
+		if (previous === undefined) delete process.env.PI_SUBAGENT_JOB_ID;
+		else process.env.PI_SUBAGENT_JOB_ID = previous;
+	}
 });

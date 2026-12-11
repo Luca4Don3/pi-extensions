@@ -3,6 +3,7 @@ export const DEPTH_ENV = "PI_SUBAGENT_DEPTH";
 export const MAX_DEPTH_ENV = "PI_SUBAGENT_MAX_DEPTH";
 export const ALLOWED_AGENTS_ENV = "PI_SUBAGENT_ALLOWED_AGENTS";
 export const SKIP_ACCEPTANCE_ENV = "PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE";
+export const JOB_ID_ENV = "PI_SUBAGENT_JOB_ID";
 const DEFAULT_MAX_DEPTH = 2;
 
 function readNonNegativeInt(raw: string | undefined): number | undefined {
@@ -37,6 +38,7 @@ export function buildChildEnvironment(
 	agent: { allowedSubagents?: string[]; unsetEnv?: string[] },
 	depth: number,
 	base: NodeJS.ProcessEnv = process.env,
+	jobId?: string,
 ): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = { ...base };
 	// 先按 agent 声明移除变量，再写入代码控制的嵌套变量，后者不可被 unsetEnv 覆盖。
@@ -44,6 +46,7 @@ export function buildChildEnvironment(
 	env[DEPTH_ENV] = String(depth + 1);
 	// 空字符串表示下一层不受白名单限制，避免继承上一层无关的名单。
 	env[ALLOWED_AGENTS_ENV] = agent.allowedSubagents?.join(",") ?? "";
+	if (jobId?.trim()) env[JOB_ID_ENV] = jobId.trim();
 	return env;
 }
 

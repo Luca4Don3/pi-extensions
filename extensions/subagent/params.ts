@@ -175,7 +175,7 @@ export const SubagentParams = Type.Object({
 export type SubagentParamsType = Static<typeof SubagentParams>;
 
 export const BackgroundJobsParams = Type.Object({
-	action: StringEnum(["list", "status", "wait", "cancel"] as const, {
+	action: StringEnum(["list", "status", "wait", "cancel", "interrupt"] as const, {
 		description: "list: 列出任务；status: 查看一个任务；wait: 等待完成；cancel: 请求取消。",
 	}),
 	jobId: Type.Optional(Type.String({ minLength: 1, description: "后台任务 ID（status/wait/cancel 必填）" })),

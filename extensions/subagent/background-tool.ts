@@ -22,7 +22,7 @@ function statusLabel(job: BackgroundJob): string {
 function formatJob(job: BackgroundJob, includeOutput = false): string {
 	const elapsed = ((job.finishedAt ?? Date.now()) - job.startedAt) / 1000;
 	const lines = [
-		`- ${job.id} · ${job.agent} · ${statusLabel(job)} · ${elapsed.toFixed(1)}s`,
+		`- ${job.id} · ${job.agent} · ${statusLabel(job)} · ${elapsed.toFixed(1)}s${job.parentJobId ? ` · parent=${job.parentJobId}` : ""}`,
 		`  task: ${job.task.replace(/\s+/g, " ").trim().slice(0, 160)}`,
 	];
 	if (!includeOutput) return lines.join("\n");
@@ -73,7 +73,7 @@ export async function executeBackgroundJobs(
 	if (params.action === "status") {
 		return { text: formatJob(job, true), isError: job.status === "failed" };
 	}
-	if (params.action === "cancel") {
+	if (params.action === "cancel" || params.action === "interrupt") {
 		const cancelled = cancelBackgroundJob(job.id);
 		return {
 			text: cancelled

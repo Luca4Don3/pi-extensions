@@ -13,6 +13,7 @@ import * as path from "node:path";
 import { compactText } from "./format.js";
 import { getFinalOutput } from "./message-output.js";
 import { isFailedResult, type SingleResult } from "./types.js";
+import { JOB_ID_ENV } from "./env.js";
 
 export const BACKGROUND_JOB_DIR_ENV = "PI_SUBAGENT_JOB_DIR";
 export const BACKGROUND_JOB_MAX_AGE_ENV = "PI_SUBAGENT_JOB_MAX_AGE_DAYS";
@@ -23,6 +24,7 @@ export interface BackgroundJob {
 	id: string;
 	agent: string;
 	task: string;
+	parentJobId?: string;
 	cwd: string;
 	sessionId: string;
 	sessionDir: string;
@@ -44,6 +46,7 @@ interface StoredJob {
 	id: string;
 	agent: string;
 	task: string;
+	parentJobId?: string;
 	cwd: string;
 	sessionId: string;
 	sessionDir: string;
@@ -102,6 +105,7 @@ function toStored(job: BackgroundJob): StoredJob {
 		id: job.id,
 		agent: job.agent,
 		task: job.task,
+		parentJobId: job.parentJobId,
 		cwd: job.cwd,
 		sessionId: job.sessionId,
 		sessionDir: job.sessionDir,
@@ -135,6 +139,7 @@ function fromStored(stored: StoredJob): BackgroundJob | undefined {
 		id: stored.id,
 		agent: stored.agent,
 		task: typeof stored.task === "string" ? stored.task : "",
+		parentJobId: typeof stored.parentJobId === "string" ? stored.parentJobId : undefined,
 		cwd: typeof stored.cwd === "string" ? stored.cwd : process.cwd(),
 		sessionId: typeof stored.sessionId === "string" ? stored.sessionId : "",
 		sessionDir: typeof stored.sessionDir === "string" ? stored.sessionDir : "",
@@ -209,6 +214,7 @@ export interface NewBackgroundJobOptions {
 	cwd?: string;
 	sessionId?: string;
 	sessionDir?: string;
+	parentJobId?: string;
 }
 
 export function createBackgroundJob(
@@ -226,6 +232,7 @@ export function createBackgroundJob(
 		id,
 		agent,
 		task,
+		parentJobId: options.parentJobId ?? (process.env[JOB_ID_ENV]?.trim() || undefined),
 		cwd: options.cwd ?? process.cwd(),
 		sessionId,
 		sessionDir,
