@@ -239,7 +239,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 ] }
 ```
 
-其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`agentTags`（single 顶层或每个 task/chain 步骤按能力标签选择）、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`maxTurns`、`codemode`、`forkTurns`、`worktree`、`cwd`、`model`、`thinking`。`codemode` / `forkTurns` 可放在 single 顶层或每个 task/chain 步骤，覆盖 agent 默认值。chain 的每个步骤可设置 `id`，后续步骤用 `{steps.id}` 引用该步输出，不受 `{previous}` 只能取上一步的限制。
+其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`agentTags`（single 顶层或每个 task/chain 步骤按能力标签选择）、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`maxTurns`、`codemode`、`forkTurns`、`background`、`worktree`、`cwd`、`model`、`thinking`。`codemode` / `forkTurns` 可放在 single 顶层或每个 task/chain 步骤，覆盖 agent 默认值。chain 的每个步骤可设置 `id`，后续步骤用 `{steps.id}` 引用该步输出，不受 `{previous}` 只能取上一步的限制。
 
 模型与思考等级：`model` 接受 `provider/id`，可带 `:thinking` 后缀，用于覆盖本次调用的模型；`thinking` 按任务指定思考等级，优先于模型后缀。两者都可以放在 single 顶层、`tasks[]` 或 `chain[]` 的每一项里。省略时继承主会话模型，思考等级按角色取保守默认（侦查 `low`，其他 `medium`），且任何取值都不得超过主会话当前等级；越界会在启动子进程前显式失败，不会等到链式执行中途才报错。
 
@@ -289,7 +289,8 @@ worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree:
 
 诊断命令：在 TUI 中执行：
 
-- `/subagent-doctor`：agent 数量与来源、内置覆盖、标签汇总（重复标签会标记 `agentTags` 歧义）、无标签角色、codemode 状态、并发池、嵌套深度、worktree 残留、落盘统计、静态配置检查
+- `/subagent-doctor`：agent 数量与来源、内置覆盖、标签汇总（重复标签会标记 `agentTags` 歧义）、无标签角色、codemode 状态、forkTurns、并发池、嵌套深度、worktree 残留、落盘统计、静态配置检查
+- `subagent-jobs`：查询、等待或取消 `background: true` 启动的后台子代理
 - `/subagent-audit [days]`：汇总最近 N 天（默认 7）的调用次数、失败分类、按天趋势、成本/tokens 与最近失败样本
 
 最终摘要、结果详情和链式上下文合并最后一条含文本的助手消息中的全部合法文本块，忽略思考及工具调用块，再按输出长度限制压缩。
@@ -392,6 +393,29 @@ agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文�
 | 任务自包含、边界清晰 | 一句话命令 |
 
 成本也写进了描述：每次调用会起一个独立的 `pi` 进程、看不到主对话、返回的是压缩摘要、有启动延迟。指南还明确写了两条反模式——**先理解问题再委派**，以及**不要把 chain 当例行改动的仪式**；摘要不够清楚时要用更窄的任务重跑，而不是猜。
+
+### 后台子代理
+
+`background: true` 会立即返回一个 `jobId`，不阻塞主 Agent：
+
+```json
+{ "agent": "scout", "task": "扫描整个仓库", "background": true }
+```
+
+完成后通过 `subagent-jobs` 查询或等待：
+
+```json
+{ "action": "list" }
+{ "action": "status", "jobId": "bg-..." }
+{ "action": "wait", "jobId": "bg-...", "timeoutMs": 300000 }
+{ "action": "cancel", "jobId": "bg-..." }
+```
+
+完成时会发送一条 `subagent-background` 通知；空闲时可用 `triggerTurn` 拉起一轮响应。限制：
+
+- 仅支持 `single`，`parallel` / `chain` 仍走前台等待
+- 任务只保存在当前 Pi 进程内；进程退出会取消，不会自动恢复
+- 可恢复子会话是下一步，这项 MVP 不承诺
 
 ### 父会话上下文（forkTurns）
 

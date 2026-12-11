@@ -97,6 +97,11 @@ export const SubagentParams = Type.Object({
 	agentScope: Type.Optional(AgentScopeSchema),
 	codemode: CodemodeSchema,
 	forkTurns: ForkTurnsSchema,
+	background: Type.Optional(
+		Type.Boolean({
+			description: "在后台启动子代理并立即返回 jobId；仅支持 single。完成后会发送一条通知。",
+		}),
+	),
 	confirmProjectAgents: Type.Optional(
 		Type.Boolean({
 			description:
@@ -161,3 +166,19 @@ export const SubagentParams = Type.Object({
 });
 
 export type SubagentParamsType = Static<typeof SubagentParams>;
+
+export const BackgroundJobsParams = Type.Object({
+	action: StringEnum(["list", "status", "wait", "cancel"] as const, {
+		description: "list: 列出任务；status: 查看一个任务；wait: 等待完成；cancel: 请求取消。",
+	}),
+	jobId: Type.Optional(Type.String({ minLength: 1, description: "后台任务 ID（status/wait/cancel 必填）" })),
+	timeoutMs: Type.Optional(
+		Type.Number({
+			minimum: 100,
+			maximum: 600_000,
+			description: "wait 的超时毫秒数，默认 300000；超时不会取消任务。",
+		}),
+	),
+});
+
+export type BackgroundJobsParamsType = Static<typeof BackgroundJobsParams>;
