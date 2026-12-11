@@ -34,7 +34,13 @@ import { getFinalOutput } from "./message-output.js";
 import { mapWithConcurrencyLimit } from "./concurrency.js";
 import { resolveModelConfig, type ResolvedModelConfig } from "./model-config.js";
 import { buildParentContext } from "./parent-context.js";
-import { completeBackgroundJob, createBackgroundJob, failBackgroundJob } from "./background.js";
+import {
+	completeBackgroundJob,
+	createBackgroundJob,
+	failBackgroundJob,
+	getBackgroundJob,
+	isBackgroundSessionRunning,
+} from "./background.js";
 import { notifyBackgroundJob } from "./background-tool.js";
 
 type ResolvedTaskItem = Omit<NonNullable<SubagentParamsType["tasks"]>[number], "agent"> & { agent: string };
@@ -93,6 +99,31 @@ export async function executeSubagent(
 				isError: true,
 			});
 			let selectedAgent = params.agent?.trim() || undefined;
+			let resumeSession: { id: string; dir: string } | undefined;
+			let resumeCwd: string | undefined;
+			if (params.taskId) {
+				if (params.tasks || params.chain) {
+					return selectionError("taskId 仅支持 single 模式。");
+				}
+				if (params.agentTags?.length) {
+					return selectionError("taskId 与 agentTags 不能同时使用；agent 由原 job 决定。");
+				}
+				const job = getBackgroundJob(params.taskId.trim());
+				if (!job) return selectionError(`未找到后台任务：${params.taskId}`);
+				if (!params.task) return selectionError("taskId 恢复需要提供 task。");
+				if (selectedAgent && selectedAgent !== job.agent) {
+					return selectionError(`taskId 的 agent 是 ${job.agent}，不能改成 ${selectedAgent}。`);
+				}
+				if (!job.sessionId || !job.sessionDir) {
+					return selectionError(`后台任务 ${job.id} 没有可恢复的子会话。`);
+				}
+				if (job.status === "running" || isBackgroundSessionRunning(job.sessionId)) {
+					return selectionError(`后台任务 ${job.id} 仍在运行；请先 wait 或 cancel。`);
+				}
+				selectedAgent = job.agent;
+				resumeSession = { id: job.sessionId, dir: job.sessionDir };
+				resumeCwd = job.cwd;
+			}
 			if (params.agentTags?.length) {
 				if (selectedAgent) return selectionError("agent 与 agentTags 只能二选一。");
 				if (params.tasks || params.chain) {
@@ -322,64 +353,11 @@ export async function executeSubagent(
 				};
 			}
 
-			if (params.background) {
-				if (hasTasks || hasChain) {
-					return {
-						content: [{ type: "text", text: "background 仅支持 single 模式；parallel/chain 请使用前台等待。" }],
-						details: makeDetails("single")([]),
-						isError: true,
-					};
-				}
-				if (!selectedAgent || !params.task) {
-					return {
-						content: [{ type: "text", text: "background 需要 agent + task。" }],
-						details: makeDetails("single")([]),
-						isError: true,
-					};
-				}
-				const job = createBackgroundJob(selectedAgent, params.task);
-				const backgroundControls = {
-					recordUsage,
-					timeoutMs: resolveTimeout(selectedAgent),
-					sessionId,
-					exec: execAcceptance,
-					skipAcceptance,
-					worktree: params.worktree,
-					maxTurns: resolveMaxTurns(selectedAgent),
-					codemode: params.codemode,
-					parentContext: getForkContext(selectedAgent, params.forkTurns),
-				};
-				job.promise = runSingleAgent(
-					ctx.cwd,
-					agents,
-					selectedAgent,
-					params.task,
-					params.cwd,
-					undefined,
-					job.controller.signal,
-					undefined,
-					makeDetails("single"),
-					modelConfigs[0],
-					getAgentOutputLimit(selectedAgent),
-					backgroundControls,
-				)
-					.then((result) => {
-						addUsage(spent, result.usage);
-						completeBackgroundJob(job, result);
-						notifyBackgroundJob(pi, job);
-					})
-					.catch((error) => {
-						failBackgroundJob(job, error);
-						notifyBackgroundJob(pi, job);
-					});
+			if (params.background && (hasTasks || hasChain)) {
 				return {
-					content: [
-						{
-							type: "text",
-							text: `后台 subagent 已启动：${job.id}（${selectedAgent}）。用 subagent-jobs 查询状态或等待结果；完成后会收到通知。`,
-						},
-					],
+					content: [{ type: "text", text: "background 仅支持 single 模式；parallel/chain 请使用前台等待。" }],
 					details: makeDetails("single")([]),
+					isError: true,
 				};
 			}
 
@@ -416,6 +394,71 @@ export async function executeSubagent(
 						};
 				}
 			}
+			if (params.background) {
+				if (hasTasks || hasChain) {
+					return {
+						content: [{ type: "text", text: "background 仅支持 single 模式；parallel/chain 请使用前台等待。" }],
+						details: makeDetails("single")([]),
+						isError: true,
+					};
+				}
+				if (!selectedAgent || !params.task) {
+					return {
+						content: [{ type: "text", text: "background 需要 agent + task。" }],
+						details: makeDetails("single")([]),
+						isError: true,
+					};
+				}
+				const job = createBackgroundJob(selectedAgent, params.task, {
+					cwd: params.cwd ?? resumeCwd ?? ctx.cwd,
+					...(resumeSession ? { sessionId: resumeSession.id, sessionDir: resumeSession.dir } : {}),
+				});
+				const backgroundControls = {
+					recordUsage,
+					timeoutMs: resolveTimeout(selectedAgent),
+					sessionId,
+					exec: execAcceptance,
+					skipAcceptance,
+					worktree: params.worktree,
+					maxTurns: resolveMaxTurns(selectedAgent),
+					codemode: params.codemode,
+					parentContext: getForkContext(selectedAgent, params.forkTurns),
+					session: { id: job.sessionId, dir: job.sessionDir },
+				};
+				job.promise = runSingleAgent(
+					ctx.cwd,
+					agents,
+					selectedAgent,
+					params.task,
+					params.cwd ?? resumeCwd,
+					undefined,
+					job.controller.signal,
+					undefined,
+					makeDetails("single"),
+					modelConfigs[0],
+					getAgentOutputLimit(selectedAgent),
+					backgroundControls,
+				)
+					.then((result) => {
+						addUsage(spent, result.usage);
+						completeBackgroundJob(job, result);
+						notifyBackgroundJob(pi, job);
+					})
+					.catch((error) => {
+						failBackgroundJob(job, error);
+						notifyBackgroundJob(pi, job);
+					});
+				return {
+					content: [
+						{
+							type: "text",
+							text: `后台 subagent 已启动：${job.id}（${selectedAgent}）。用 subagent-jobs 查询状态或等待结果；完成后会收到通知。`,
+						},
+					],
+					details: makeDetails("single")([]),
+				};
+			}
+
 
 			if (resolvedChain && resolvedChain.length > 0) {
 				if (params.worktree) {
@@ -687,14 +730,14 @@ export async function executeSubagent(
 					agents,
 					selectedAgent,
 					params.task,
-					params.cwd,
+					params.cwd ?? resumeCwd,
 					undefined,
 					signal,
 					onUpdate,
 					makeDetails("single"),
 					modelConfigs[0],
 					getAgentOutputLimit(selectedAgent),
-					{ recordUsage, timeoutMs: resolveTimeout(selectedAgent ?? ""), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(selectedAgent ?? ""), codemode: params.codemode, parentContext: getForkContext(selectedAgent ?? "", params.forkTurns) },
+					{ recordUsage, timeoutMs: resolveTimeout(selectedAgent ?? ""), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(selectedAgent ?? ""), codemode: params.codemode, parentContext: getForkContext(selectedAgent ?? "", params.forkTurns), session: resumeSession },
 				);
 				addUsage(spent, result.usage);
 				const isError = isFailedResult(result);

@@ -239,7 +239,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 ] }
 ```
 
-其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`agentTags`（single 顶层或每个 task/chain 步骤按能力标签选择）、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`maxTurns`、`codemode`、`forkTurns`、`background`、`worktree`、`cwd`、`model`、`thinking`。`codemode` / `forkTurns` 可放在 single 顶层或每个 task/chain 步骤，覆盖 agent 默认值。chain 的每个步骤可设置 `id`，后续步骤用 `{steps.id}` 引用该步输出，不受 `{previous}` 只能取上一步的限制。
+其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`agentTags`（single 顶层或每个 task/chain 步骤按能力标签选择）、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`maxTurns`、`codemode`、`forkTurns`、`background`、`taskId`、`worktree`、`cwd`、`model`、`thinking`。`codemode` / `forkTurns` 可放在 single 顶层或每个 task/chain 步骤，覆盖 agent 默认值。chain 的每个步骤可设置 `id`，后续步骤用 `{steps.id}` 引用该步输出，不受 `{previous}` 只能取上一步的限制。
 
 模型与思考等级：`model` 接受 `provider/id`，可带 `:thinking` 后缀，用于覆盖本次调用的模型；`thinking` 按任务指定思考等级，优先于模型后缀。两者都可以放在 single 顶层、`tasks[]` 或 `chain[]` 的每一项里。省略时继承主会话模型，思考等级按角色取保守默认（侦查 `low`，其他 `medium`），且任何取值都不得超过主会话当前等级；越界会在启动子进程前显式失败，不会等到链式执行中途才报错。
 
@@ -318,6 +318,8 @@ worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree:
 | `PI_SUBAGENT_AUDIT` | 开启 | 设为 `off` 时关闭 `runs.jsonl` 审计，artifact 不受影响 |
 | `PI_SUBAGENT_ARTIFACT_MAX_AGE_DAYS` | `7` | 结果落盘保留天数，非法值回退默认 |
 | `PI_SUBAGENT_ARTIFACT_DIR` | 系统临时目录 | 结果落盘根目录 |
+| `PI_SUBAGENT_JOB_DIR` | 系统临时目录 | 后台 job 元数据与子 session 根目录 |
+| `PI_SUBAGENT_JOB_MAX_AGE_DAYS` | `7` | 已完成后台 job 的保留天数 |
 
 agent frontmatter 字段见下一节。
 
@@ -411,11 +413,20 @@ agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文�
 { "action": "cancel", "jobId": "bg-..." }
 ```
 
-完成时会发送一条 `subagent-background` 通知；空闲时可用 `triggerTurn` 拉起一轮响应。限制：
+完成时会发送一条 `subagent-background` 通知；空闲时可用 `triggerTurn` 拉起一轮响应。
 
+用 `taskId` 继续同一个子会话：
+
+```json
+{ "taskId": "bg-...", "task": "继续检查这个方向" }
+{ "taskId": "bg-...", "task": "继续检查", "background": true }
+```
+
+- job 元数据与子 session 落盘到 `PI_SUBAGENT_JOB_DIR`（默认系统临时目录下的 `pi-subagent-jobs`）
+- 父进程重启后，运行中的旧 job 会标记为 `interrupted`，可通过 `taskId` 续聊；不会接管旧进程
+- 同一个子会话同时只允许一个运行中的 job
+- 已完成 job 默认保留 7 天，可用 `PI_SUBAGENT_JOB_MAX_AGE_DAYS` 调整；超期会清理 job 文件和对应 session（被其他 job 共享的 session 会保留）
 - 仅支持 `single`，`parallel` / `chain` 仍走前台等待
-- 任务只保存在当前 Pi 进程内；进程退出会取消，不会自动恢复
-- 可恢复子会话是下一步，这项 MVP 不承诺
 
 ### 父会话上下文（forkTurns）
 

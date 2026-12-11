@@ -72,7 +72,7 @@ pi 工具调用
 4. **worktree**：独立工作树，跳过写锁；派发时自动清理已退出进程留下的 clean 残留，dirty 保留
 5. **codemode**：不从父会话继承；agent 或调用参数显式启用才加入。未启用时用 `--exclude-tools codemode` 覆盖 settings；MCP 使用 codemode exposure 时仍会自动激活，需在 `mcp.json` 设 `autoEnableCodemode: false` 才能严格关闭
 6. **forkTurns**：派发时从当前分支取 user/assistant 文本快照，最多 12 KiB；不包含 system prompt、工具结果或工具调用
-7. **后台任务**：`background: true` 立即返回 jobId；任务注册表只在当前进程内，session_shutdown 取消运行中任务；支持 single，不支持 parallel/chain
+7. **后台任务**：`background: true` 立即返回 jobId；job 元数据与子 session 落盘，重启后旧 running 标记 interrupted；`taskId` 可续聊；session_shutdown 取消运行中任务；支持 single
 
 获取顺序：写锁 → per-agent → 共享池。排队期间取消会立即退出。
 

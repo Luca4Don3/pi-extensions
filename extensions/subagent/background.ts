@@ -1,19 +1,31 @@
 /**
- * 后台 subagent 任务注册表。
+ * 后台 subagent 任务注册表与持久化 job 元数据。
  *
- * 只在当前 Pi 进程内有效；父会话退出时取消所有运行中任务。
- * 持久化 / 续聊是下一步，不在这里伪装成已完成。
+ * 子进程使用 Pi 的持久 session 时，父会话重启后仍可通过 jobId/taskId
+ * 恢复子会话并继续对话；运行中的子进程本身不能跨重启接管，启动时标记
+ * 为 interrupted，由用户决定是否续聊。
  */
 
 import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { compactText } from "./format.js";
+import { getFinalOutput } from "./message-output.js";
 import { isFailedResult, type SingleResult } from "./types.js";
 
-export type BackgroundStatus = "running" | "completed" | "failed" | "cancelled";
+export const BACKGROUND_JOB_DIR_ENV = "PI_SUBAGENT_JOB_DIR";
+export const BACKGROUND_JOB_MAX_AGE_ENV = "PI_SUBAGENT_JOB_MAX_AGE_DAYS";
+const DEFAULT_BACKGROUND_JOB_MAX_AGE_DAYS = 7;
+export type BackgroundStatus = "running" | "completed" | "failed" | "cancelled" | "interrupted";
 
 export interface BackgroundJob {
 	id: string;
 	agent: string;
 	task: string;
+	cwd: string;
+	sessionId: string;
+	sessionDir: string;
 	startedAt: number;
 	status: BackgroundStatus;
 	controller: AbortController;
@@ -21,10 +33,165 @@ export interface BackgroundJob {
 	result?: SingleResult;
 	error?: string;
 	finishedAt?: number;
+	/** 持久化摘要：重启后没有完整 SingleResult 也能展示结果。 */
+	resultText?: string;
+	failureKind?: string;
+	stopReason?: string;
+	artifactPath?: string;
+}
+
+interface StoredJob {
+	id: string;
+	agent: string;
+	task: string;
+	cwd: string;
+	sessionId: string;
+	sessionDir: string;
+	startedAt: number;
+	status: BackgroundStatus;
+	finishedAt?: number;
+	error?: string;
+	resultText?: string;
+	failureKind?: string;
+	stopReason?: string;
+	artifactPath?: string;
 }
 
 const jobs = new Map<string, BackgroundJob>();
 const MAX_RETAINED_JOBS = 50;
+let loaded = false;
+
+export function backgroundJobRoot(env: NodeJS.ProcessEnv = process.env): string {
+	const configured = env[BACKGROUND_JOB_DIR_ENV]?.trim();
+	return configured || path.join(os.tmpdir(), "pi-subagent-jobs");
+}
+
+function jobFile(id: string, root = backgroundJobRoot()): string {
+	return path.join(root, `${id}.json`);
+}
+
+export function backgroundJobMaxAgeMs(env: NodeJS.ProcessEnv = process.env): number {
+	const days = Number(env[BACKGROUND_JOB_MAX_AGE_ENV]?.trim());
+	const effective = Number.isFinite(days) && days > 0 ? days : DEFAULT_BACKGROUND_JOB_MAX_AGE_DAYS;
+	return effective * 24 * 60 * 60 * 1000;
+}
+
+function removeJobArtifacts(job: BackgroundJob): void {
+	try {
+		fs.unlinkSync(jobFile(job.id));
+	} catch {
+		// 已删除或不可写。
+	}
+	try {
+		const sessionsRoot = path.resolve(backgroundJobRoot(), "sessions");
+		const sessionDir = path.resolve(job.sessionDir);
+		// 续聊会用新的 job 共享同一个 sessionDir，不能误删其他 job 仍在用的会话。
+		const shared = [...jobs.values()].some(
+			(other) => other.id !== job.id && path.resolve(other.sessionDir) === sessionDir,
+		);
+		if (!shared && sessionDir.startsWith(`${sessionsRoot}${path.sep}`)) {
+			fs.rmSync(sessionDir, { recursive: true, force: true });
+		}
+	} catch {
+		// 自定义 sessionDir 或清理失败时保留。
+	}
+}
+
+function toStored(job: BackgroundJob): StoredJob {
+	return {
+		id: job.id,
+		agent: job.agent,
+		task: job.task,
+		cwd: job.cwd,
+		sessionId: job.sessionId,
+		sessionDir: job.sessionDir,
+		startedAt: job.startedAt,
+		status: job.status,
+		finishedAt: job.finishedAt,
+		error: job.error,
+		resultText: job.resultText,
+		failureKind: job.failureKind,
+		stopReason: job.stopReason,
+		artifactPath: job.artifactPath,
+	};
+}
+
+function persist(job: BackgroundJob): void {
+	try {
+		const root = backgroundJobRoot();
+		fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+		fs.writeFileSync(jobFile(job.id, root), JSON.stringify(toStored(job)), {
+			encoding: "utf8",
+			mode: 0o600,
+		});
+	} catch {
+		// 持久化是续聊增强，失败不应影响当前任务。
+	}
+}
+
+function fromStored(stored: StoredJob): BackgroundJob | undefined {
+	if (!stored || typeof stored.id !== "string" || typeof stored.agent !== "string") return undefined;
+	return {
+		id: stored.id,
+		agent: stored.agent,
+		task: typeof stored.task === "string" ? stored.task : "",
+		cwd: typeof stored.cwd === "string" ? stored.cwd : process.cwd(),
+		sessionId: typeof stored.sessionId === "string" ? stored.sessionId : "",
+		sessionDir: typeof stored.sessionDir === "string" ? stored.sessionDir : "",
+		startedAt: Number.isFinite(stored.startedAt) ? stored.startedAt : Date.now(),
+		status: stored.status === "running" ? "interrupted" : stored.status,
+		controller: new AbortController(),
+		finishedAt: Number.isFinite(stored.finishedAt) ? stored.finishedAt : undefined,
+		error: stored.error,
+		resultText: stored.resultText,
+		failureKind: stored.failureKind,
+		stopReason: stored.stopReason,
+		artifactPath: stored.artifactPath,
+	};
+}
+
+function ensureLoaded(): void {
+	if (loaded) return;
+	loaded = true;
+	const root = backgroundJobRoot();
+	let entries: fs.Dirent[];
+	try {
+		entries = fs.readdirSync(root, { withFileTypes: true });
+	} catch {
+		return;
+	}
+	const maxAgeMs = backgroundJobMaxAgeMs();
+	// 新 job 先加载，续聊共享的 sessionDir 不会被旧 job 的过期清理误删。
+	entries.sort((a, b) => {
+		try {
+			return fs.statSync(path.join(root, b.name)).mtimeMs - fs.statSync(path.join(root, a.name)).mtimeMs;
+		} catch {
+			return 0;
+		}
+	});
+	for (const entry of entries) {
+		if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+		try {
+			const parsed = JSON.parse(fs.readFileSync(path.join(root, entry.name), "utf8")) as StoredJob;
+			// 已完成/失败的 job 按保留期清理；running 记录留给 interrupted 恢复。
+			if (parsed.status !== "running") {
+				const age = Date.now() - (parsed.finishedAt ?? parsed.startedAt ?? 0);
+				if (age > maxAgeMs) {
+					const stale = fromStored(parsed);
+					if (stale) removeJobArtifacts(stale);
+					continue;
+				}
+			}
+			const job = fromStored(parsed);
+			if (!job || jobs.has(job.id)) continue;
+			jobs.set(job.id, job);
+			// 运行中的旧 job 不可能再接管；标记后保留 session 供续聊。
+			if (parsed.status === "running") persist(job);
+		} catch {
+			// 忽略损坏的 job 文件。
+		}
+	}
+}
 
 function pruneJobs(): void {
 	if (jobs.size <= MAX_RETAINED_JOBS) return;
@@ -34,48 +201,87 @@ function pruneJobs(): void {
 	for (const job of removable) {
 		if (jobs.size <= MAX_RETAINED_JOBS) break;
 		jobs.delete(job.id);
+		removeJobArtifacts(job);
 	}
 }
 
-export function createBackgroundJob(agent: string, task: string): BackgroundJob {
+export interface NewBackgroundJobOptions {
+	cwd?: string;
+	sessionId?: string;
+	sessionDir?: string;
+}
+
+export function createBackgroundJob(
+	agent: string,
+	task: string,
+	options: NewBackgroundJobOptions = {},
+): BackgroundJob {
+	ensureLoaded();
 	pruneJobs();
+	const id = `bg-${randomUUID().slice(0, 8)}`;
+	const sessionId = options.sessionId ?? `sub-${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+	const sessionDir =
+		options.sessionDir ?? path.join(backgroundJobRoot(), "sessions", id);
 	const job: BackgroundJob = {
-		id: `bg-${randomUUID().slice(0, 8)}`,
+		id,
 		agent,
 		task,
+		cwd: options.cwd ?? process.cwd(),
+		sessionId,
+		sessionDir,
 		startedAt: Date.now(),
 		status: "running",
 		controller: new AbortController(),
 	};
-	jobs.set(job.id, job);
+	jobs.set(id, job);
+	persist(job);
 	return job;
 }
 
 export function getBackgroundJob(id: string): BackgroundJob | undefined {
+	ensureLoaded();
 	return jobs.get(id);
 }
 
 export function listBackgroundJobs(): BackgroundJob[] {
+	ensureLoaded();
 	return [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt);
 }
 
+export function isBackgroundSessionRunning(sessionId: string): boolean {
+	ensureLoaded();
+	return [...jobs.values()].some((job) => job.sessionId === sessionId && job.status === "running");
+}
+
+function finishPersisted(job: BackgroundJob, status: BackgroundStatus, result?: SingleResult): void {
+	job.status = status;
+	job.finishedAt = Date.now();
+	if (result) {
+		job.result = result;
+		job.resultText = compactText(getFinalOutput(result.messages), 2000, "background output");
+		job.failureKind = result.failureKind;
+		job.stopReason = result.stopReason;
+		job.artifactPath = result.artifactPath;
+	}
+	persist(job);
+}
+
 export function completeBackgroundJob(job: BackgroundJob, result: SingleResult): void {
-	job.result = result;
-	job.status = job.controller.signal.aborted
+	const status = job.controller.signal.aborted
 		? "cancelled"
 		: isFailedResult(result)
 			? "failed"
 			: "completed";
-	job.finishedAt = Date.now();
+	finishPersisted(job, status, result);
 }
 
 export function failBackgroundJob(job: BackgroundJob, error: unknown): void {
 	job.error = error instanceof Error ? error.message : String(error);
-	job.status = job.controller.signal.aborted ? "cancelled" : "failed";
-	job.finishedAt = Date.now();
+	finishPersisted(job, job.controller.signal.aborted ? "cancelled" : "failed");
 }
 
 export function cancelBackgroundJob(id: string): boolean {
+	ensureLoaded();
 	const job = jobs.get(id);
 	if (!job || job.status !== "running") return false;
 	job.controller.abort();
@@ -83,12 +289,29 @@ export function cancelBackgroundJob(id: string): boolean {
 }
 
 export function cancelAllBackgroundJobs(): void {
+	ensureLoaded();
 	for (const job of jobs.values()) {
 		if (job.status === "running") job.controller.abort();
 	}
 }
 
+/** 测试用：只清空内存，保留磁盘上的 job 元数据，用于验证重启恢复。 */
+export function reloadBackgroundJobsForTests(): void {
+	for (const job of jobs.values()) {
+		if (job.status === "running") job.controller.abort();
+	}
+	jobs.clear();
+	loaded = false;
+}
+
+/** 测试用：停止运行中的任务并清空内存与持久化文件。 */
 export function clearBackgroundJobsForTests(): void {
 	for (const job of jobs.values()) job.controller.abort();
 	jobs.clear();
+	loaded = false;
+	try {
+		fs.rmSync(backgroundJobRoot(), { recursive: true, force: true });
+	} catch {
+		// 忽略清理失败。
+	}
 }
