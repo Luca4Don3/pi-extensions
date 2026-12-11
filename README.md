@@ -10,7 +10,7 @@
 
 | 插件 | 目录 | 安装 | 作用 |
 | --- | --- | --- | --- |
-| Subagent | `extensions/subagent/` | `pi install ~/pi-extensions/extensions/subagent` | 把任务委派给独立上下文的子 agent（single / parallel / chain） |
+| Subagent | `extensions/subagent/` | `pi install ~/pi-extensions/extensions/subagent` | 独立上下文子 agent：single / parallel / chain、后台任务、可恢复会话、codemode、worktree、审计 |
 | Chinese Prompt | `extensions/chinese-prompt/` | `pi install ~/pi-extensions/extensions/chinese-prompt` | 注入中文强约束 system prompt，推理与输出全程简体中文 |
 | OpenCode Fallback | `extensions/opencode-fallback/` | `pi install ~/pi-extensions/extensions/opencode-fallback` | 受限及未知模型固定代理，其余模型直连优先；模型请求不重放 |
 | Net Doctor | `extensions/net-doctor/` | `pi install ~/pi-extensions/extensions/net-doctor` | 按 host 施加链路策略（直连 IPv4 / 代理），并提供 `/net-doctor` 只读诊断对照表 |
@@ -51,6 +51,11 @@ pi-extensions/
 │   │   ├── spawn-failure.ts      # 启动失败诊断
 │   │   ├── usage.ts              # 用量统计
 │   │   ├── message-output.ts     # 结果提取
+│   │   ├── parent-context.ts     # forkTurns 父会话快照
+│   │   ├── background.ts         # 后台 job 注册表与持久化
+│   │   ├── background-tool.ts    # subagent-jobs 工具
+│   │   ├── default-reads.ts      # defaultReads 预读
+│   │   ├── output-schema.ts      # outputSchema 校验
 │   │   ├── agents/               # 内置角色定义
 │   │   ├── examples/agents/      # 可复制的自定义示例
 │   │   └── tests/                # 离线测试
@@ -216,16 +221,31 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 模块职责与调用链见 [docs/architecture.md](docs/architecture.md)。
 
-每次调用会 **spawn 一个独立的 `pi` 进程**（`--mode json -p --no-session --no-skills --no-prompt-templates`），任务文本经 stdin 传入而不是命令行参数，避免超长任务触发系统参数长度上限，也不会出现在进程列表里。解析其 JSON 事件流后，把子 agent 的输出压缩后回传主上下文。子 agent 的中间过程不会进入你的上下文。
+每次调用会 **spawn 一个独立的 `pi` 进程**（`--mode json -p --no-skills --no-prompt-templates`）。普通任务使用 `--no-session`；`background` / `taskId` 续聊使用持久 session（`--session-id` + `--session-dir`）。任务文本经 stdin 传入而不是命令行参数，避免超长任务触发系统参数长度上限，也不会出现在进程列表里。解析其 JSON 事件流后，把子 agent 的输出压缩后回传主上下文。子 agent 的中间过程不会进入你的上下文。
 
-三种模式：
+## 特性总览
+
+| 分类 | 能力 |
+| --- | --- |
+| 执行 | `single`、`parallel`（最多 8）、`chain`（`{previous}` / `{steps.id}`）、`background`、`taskId` 续聊 |
+| 选择 | 按 `agent` 或 `agentTags`；`user` / `project` / `both`；内置、用户、项目同优先级覆盖 |
+| 上下文 | `forkTurns`、`defaultReads`、`inheritContextFiles`、`skills`、`extensions`、`cwd` |
+| 模型 | `model`、`:thinking` 后缀、`thinking`、模型作用域、启动前存在性校验、`appendUsage` 用量上报 |
+| 工具与权限 | `tools`、`codemode` 显式启用、`writes`、`allowed_subagents`、嵌套深度、项目 agent 确认 |
+| 可靠性 | 超时、整链时限、`maxTurns`、空回答判失败、`failureKind`、输出上限、JSON / `outputSchema`、`verify` 验收 |
+| 隔离 | 同仓库写锁 + 跨进程锁、opt-in worktree、`unsetEnv`、路径与 symlink 防护 |
+| 观测与运维 | audit、artifact、`/subagent-doctor`、`/subagent-audit`、`subagent-jobs`、进度节流 |
+| 成本 | `PI_SUBAGENT_MAX_COST_USD`、`PI_SUBAGENT_MAX_TOKENS` |
+
+三种前台模式：
 
 | 模式 | 参数 | 说明 |
 | --- | --- | --- |
 | single | `agent` + `task` | 单个子 agent |
-| parallel | `tasks[]` | 最多 8 个任务，并发 4 |
+| parallel | `tasks[]` | 最多 8 个任务，受共享并发池限制 |
 | chain | `chain[]` | 顺序执行，用 `{previous}` 注入上一步的压缩输出 |
 
+`background: true` 是 single 的后台变体；`taskId` 复用已有后台子会话。
 ```json
 { "agent": "scout", "task": "定位 subagent 的 agent 发现逻辑" }
 ```
@@ -241,7 +261,41 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`agentTags`（single 顶层或每个 task/chain 步骤按能力标签选择）、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`maxTurns`、`codemode`、`forkTurns`、`background`、`taskId`、`worktree`、`cwd`、`model`、`thinking`。`codemode` / `forkTurns` 可放在 single 顶层或每个 task/chain 步骤，覆盖 agent 默认值。chain 的每个步骤可设置 `id`，后续步骤用 `{steps.id}` 引用该步输出，不受 `{previous}` 只能取上一步的限制。
 
-模型与思考等级：`model` 接受 `provider/id`，可带 `:thinking` 后缀，用于覆盖本次调用的模型；`thinking` 按任务指定思考等级，优先于模型后缀。两者都可以放在 single 顶层、`tasks[]` 或 `chain[]` 的每一项里。省略时继承主会话模型，思考等级按角色取保守默认（侦查 `low`，其他 `medium`），且任何取值都不得超过主会话当前等级；越界会在启动子进程前显式失败，不会等到链式执行中途才报错。
+完整调用参数：
+
+| 参数 | 适用 | 说明 |
+| --- | --- | --- |
+| `agent` | single | 单个 agent 名称；与 `agentTags` 互斥 |
+| `agentTags` | single / task / chain | 能力标签，全部匹配且唯一；与 `agent` 互斥 |
+| `task` | single | 任务文本；`taskId` 续聊时必填 |
+| `tasks[]` | parallel | 每项含 `agent` / `agentTags` + `task`，可带 `cwd`、`thinking`、`codemode`、`forkTurns` |
+| `chain[]` | chain | 顺序步骤，支持 `{previous}`、`{steps.id}`、`id` 及 per-step 参数 |
+| `agentScope` | 全部 | `user`（默认）/ `project` / `both` |
+| `confirmProjectAgents` | 全部 | 跳过项目 agent 确认的请求；只有宿主环境变量授权才生效 |
+| `maxOutputChars` | 全部 | 回传主上下文上限，200–12000 |
+| `maxPreviousChars` | chain | 传给下一步的上一步输出上限 |
+| `timeoutMs` | 全部 | 单任务超时，1 秒–60 分钟 |
+| `chainTimeoutMs` | chain | 整链总时限，1 秒–4 小时 |
+| `maxTurns` | 全部 | assistant 轮次上限；agent 默认 + 调用覆盖 |
+| `codemode` | single / task / chain | 本次是否启用 codemode；不继承父会话 |
+| `forkTurns` | single / task / chain | 带最近 N 个用户轮次或（agent 配置）`all` 的父会话上下文 |
+| `background` | single | 后台启动，立即返回 `jobId` |
+| `taskId` | single | 恢复后台 job 的子会话；需同时提供 `task` |
+| `worktree` | single / parallel | 在临时 git worktree 运行；chain 拒绝 |
+| `cwd` | single / task / chain | 工作目录；续聊默认使用原 job cwd |
+| `model` | 全部 | `provider/id`，可带 `:thinking` 后缀 |
+| `thinking` | 全部 | 单任务思考等级，受主会话上限封顶 |
+| `acceptance` | 全部 | 是否运行 agent 的 `verify`；`false` 需宿主授权 |
+
+`subagent-jobs` 参数：
+
+| 参数 | 说明 |
+| --- | --- |
+| `action` | `list` / `status` / `wait` / `cancel` |
+| `jobId` | `status` / `wait` / `cancel` 必填 |
+| `timeoutMs` | `wait` 超时，默认 5 分钟，100 ms–10 分钟 |
+
+`model` 接受 `provider/id`，可带 `:thinking` 后缀，用于覆盖本次调用的模型；`thinking` 按任务指定思考等级，优先于模型后缀。两者都可以放在 single 顶层、`tasks[]` 或 `chain[]` 的每一项里。省略时继承主会话模型，思考等级按角色取保守默认（侦查 `low`，其他 `medium`），且任何取值都不得超过主会话当前等级；越界会在启动子进程前显式失败，不会等到链式执行中途才报错。
 
 项目级定义默认需要确认；无交互界面且未获宿主授权时拒绝执行请求中的项目级定义，用户级定义不受影响。
 
@@ -462,6 +516,18 @@ return results.map((result) =>
 ```
 
 主 Agent 在 codemode 脚本里可以批量启动 subagent、过滤/汇总结果；子调用仍走完整的 subagent 工具管线。已在 Pi 1.9.1 上实测 `tools.subagent` 返回正常。
+
+### 设计参考与后续方向
+
+这套 subagent 参考了当前主流 Agent 的实现，但没有盲目照搬：
+
+| 来源 | 已采用 | 尚未采用 / 下一步 |
+| --- | --- | --- |
+| [OpenCode](https://opencode.ai/docs/agents/) | 后台子代理、`sessionID` 语义、`taskId` 续聊、完成通知 | 运行中子任务追加消息；父 Agent 与运行中子会话合流 |
+| [Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents) | `forkTurns` 上下文边界、并发池、嵌套深度、`allowed_subagents` | 完整线程树、`send_message` / `interrupt_agent` / 邮箱、可读 agent 路径与昵称 |
+| DSH PTC | 通过 Pi codemode 直接编排 `tools.subagent`，只回传外层结果 | 自建 typed SDK / `native` / `ptc` / `both` 三种呈现；Pi codemode 已覆盖核心价值 |
+
+当前定位是**单机、任务型子代理**：优先保证写锁、worktree、预算、审计、验收这些可运维边界，而不是引入长期在线的多 agent 团队。下一步最有价值的是“运行中任务的可控性”：追加指令、单任务中断、任务树/状态流。
 
 ### Codemode 决策
 
