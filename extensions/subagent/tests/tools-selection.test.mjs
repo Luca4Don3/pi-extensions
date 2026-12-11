@@ -30,6 +30,8 @@ writeAgent("list-codemode", "tools: read, grep\ncodemode: true\n");
 writeAgent("list-codemode-off", "tools: read, codemode\ncodemode: false\n");
 writeAgent("list-codemode-explicit", "tools: read, codemode\n");
 writeAgent("no-ext-codemode", "tools: read\ncodemode: true\nextensions: none\n");
+writeAgent("fork-all", "tools: read\nforkTurns: all\n");
+writeAgent("fork-over", "tools: read\nforkTurns: 101\n");
 
 test("frontmatter tools 三种语义", () => {
 	const { agents } = agentsModule.discoverAgents(dir, "project");
@@ -41,6 +43,8 @@ test("frontmatter tools 三种语义", () => {
 	assert.equal(find("inherit-codemode")?.codemode, true);
 	assert.equal(find("list-codemode-off")?.codemode, false);
 	assert.equal(find("read-only")?.codemode, undefined);
+	assert.equal(find("fork-all")?.forkTurns, "all");
+	assert.equal(find("fork-over")?.forkTurns, undefined);
 });
 
 test("doctor 区分 none / 继承 / 列表", () => {

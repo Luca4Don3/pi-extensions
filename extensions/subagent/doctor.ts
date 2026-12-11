@@ -114,6 +114,7 @@ function formatAgent(agent: AgentConfig, builtinNames: readonly string[] = []): 
 	if (agent.tags?.length) parts.push(`tags=${agent.tags.join(",")}`);
 	if (agent.writes !== undefined) parts.push(`writes=${agent.writes}`);
 	if (agent.codemode !== undefined) parts.push(`codemode=${agent.codemode ? "on" : "off"}`);
+	if (agent.forkTurns !== undefined) parts.push(`forkTurns=${agent.forkTurns}`);
 	if (agent.source !== "builtin" && builtinNames.includes(agent.name)) parts.push("覆盖 builtin");
 	if (agent.skills === "inherit") parts.push("skills=inherit");
 	if (agent.inheritContextFiles === false) parts.push("context=none");

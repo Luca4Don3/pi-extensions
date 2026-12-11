@@ -24,6 +24,7 @@ const writeAgent = (name, extra) =>
 writeAgent("minimal", "tools: read\ninheritContextFiles: false\nskills: inherit\nextensions: none\n");
 writeAgent("default-res", "tools: read\n");
 writeAgent("nested", "tools: read, subagent\nextensions: none\n");
+writeAgent("fork-context", "tools: read\nforkTurns: 1\n");
 
 test("frontmatter 解析三种资源开关", () => {
 	const { agents } = agentsModule.discoverAgents(dir, "project");
@@ -84,7 +85,13 @@ const ctx = {
 	thinkingLevel: "medium",
 	hasUI: true,
 	ui: { confirm: async () => true },
-	sessionManager: { getSessionId: () => "test-session-resources" },
+	sessionManager: {
+		getSessionId: () => "test-session-resources",
+		buildContextEntries: () => [
+			{ type: "message", message: { role: "user", content: "PARENT_CONTEXT_MARKER" } },
+			{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "ack" }] } },
+		],
+	},
 };
 const previousArgv1 = process.argv[1];
 function withScript(code) {
@@ -100,8 +107,16 @@ after(() => {
 	fs.rmSync(dir, { recursive: true, force: true });
 	fs.rmSync(join(tmpdir(), "pi-subagent-outputs", "test-session-resources"), { recursive: true, force: true });
 });
-const invoke = (agent) =>
-	tool.execute("id", { agent, task: "t", agentScope: "project", confirmProjectAgents: true }, undefined, undefined, ctx);
+const invoke = (agent, extra = {}) =>
+	tool.execute(
+		"id",
+		{ agent, task: "t", agentScope: "project", confirmProjectAgents: true, ...extra },
+		undefined,
+		undefined,
+		ctx,
+	);
+const promptScript =
+	'const fs=require("fs");const i=process.argv.indexOf("--append-system-prompt");const p=fs.readFileSync(process.argv[i+1],"utf8");const text=p.includes("PARENT_CONTEXT_MARKER")?"fork-ok":"fork-missing";console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text}],usage:{input:1},stopReason:"stop"}}));';
 const argvScript =
 	'console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:JSON.stringify(process.argv)}],usage:{input:1},stopReason:"stop"}}));';
 
@@ -138,6 +153,26 @@ test("嵌套角色：忽略 extensions: none 以保留 subagent 扩展", async (
 		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
 		assert.equal(argv.includes("--no-extensions"), false);
 		assert.ok(argv.includes("--no-skills"));
+	} finally {
+		restore();
+	}
+});
+
+test("forkTurns 将父会话上下文注入系统提示", async () => {
+	const restore = withScript(promptScript);
+	try {
+		const r = await invoke("fork-context");
+		assert.match(r.content[0].text, /fork-ok/);
+	} finally {
+		restore();
+	}
+});
+
+test("调用参数 forkTurns: 0 覆盖 agent 默认值", async () => {
+	const restore = withScript(promptScript);
+	try {
+		const r = await invoke("fork-context", { forkTurns: 0 });
+		assert.match(r.content[0].text, /fork-missing/);
 	} finally {
 		restore();
 	}

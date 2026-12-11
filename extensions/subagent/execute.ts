@@ -33,6 +33,7 @@ import { aggregateUsage, createUsageStats } from "./usage.js";
 import { getFinalOutput } from "./message-output.js";
 import { mapWithConcurrencyLimit } from "./concurrency.js";
 import { resolveModelConfig, type ResolvedModelConfig } from "./model-config.js";
+import { buildParentContext } from "./parent-context.js";
 
 type ResolvedTaskItem = Omit<NonNullable<SubagentParamsType["tasks"]>[number], "agent"> & { agent: string };
 type ResolvedChainItem = Omit<NonNullable<SubagentParamsType["chain"]>[number], "agent"> & { agent: string };
@@ -50,6 +51,40 @@ export async function executeSubagent(
 			const sessionId = ctx.sessionManager?.getSessionId?.();
 			const discovery = discoverAgents(ctx.cwd, agentScope);
 			const agents = discovery.agents;
+			// forkTurns：父会话上下文在本次调用开始时取一次快照；同一批任务共享。
+			let parentEntries: unknown[] | undefined;
+			let parentEntriesLoaded = false;
+			const forkContextCache = new Map<number | "all", string | undefined>();
+			const getParentEntries = (): unknown[] => {
+				if (!parentEntriesLoaded) {
+					parentEntriesLoaded = true;
+					try {
+						parentEntries =
+							ctx.sessionManager?.buildContextEntries?.() ??
+							ctx.sessionManager?.getBranch?.() ??
+							[];
+					} catch {
+						// forkTurns 是可选增强；会话读取失败不能阻断子代理。
+						parentEntries = [];
+					}
+				}
+				return parentEntries ?? [];
+			};
+			const resolveForkTurns = (agentName: string, requested?: number): number | "all" => {
+				return requested ?? agents.find((agent) => agent.name === agentName)?.forkTurns ?? 0;
+			};
+			const getForkContext = (agentName: string, requested?: number): string | undefined => {
+				const turns = resolveForkTurns(agentName, requested);
+				if (turns === 0) return undefined;
+				if (!forkContextCache.has(turns)) {
+					try {
+						forkContextCache.set(turns, buildParentContext(getParentEntries(), turns));
+					} catch {
+						forkContextCache.set(turns, undefined);
+					}
+				}
+				return forkContextCache.get(turns);
+			};
 			const selectionError = (text: string) => ({
 				content: [{ type: "text" as const, text }],
 				details: { mode: "single" as const, agentScope, projectAgentsDir: discovery.projectAgentsDir, results: [] },
@@ -404,7 +439,7 @@ export async function executeSubagent(
 						makeDetails("chain"),
 						modelConfigs[i],
 						stepOutputLimit,
-						{ recordUsage, timeoutMs: Math.min(resolveTimeout(step.agent), remainingMs), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(step.agent), codemode: step.codemode ?? params.codemode },
+						{ recordUsage, timeoutMs: Math.min(resolveTimeout(step.agent), remainingMs), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(step.agent), codemode: step.codemode ?? params.codemode, parentContext: getForkContext(step.agent, step.forkTurns ?? params.forkTurns) },
 					);
 					results.push(result);
 					addUsage(spent, result.usage);
@@ -529,7 +564,7 @@ export async function executeSubagent(
 							makeDetails("parallel"),
 							modelConfigs[index],
 							getAgentOutputLimit(t.agent),
-							{ recordUsage, timeoutMs: resolveTimeout(t.agent), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(t.agent), codemode: t.codemode ?? params.codemode },
+							{ recordUsage, timeoutMs: resolveTimeout(t.agent), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(t.agent), codemode: t.codemode ?? params.codemode, parentContext: getForkContext(t.agent, t.forkTurns ?? params.forkTurns) },
 						);
 						allResults[index] = result;
 						addUsage(spent, result.usage);
@@ -596,7 +631,7 @@ export async function executeSubagent(
 					makeDetails("single"),
 					modelConfigs[0],
 					getAgentOutputLimit(selectedAgent),
-					{ recordUsage, timeoutMs: resolveTimeout(selectedAgent ?? ""), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(selectedAgent ?? ""), codemode: params.codemode },
+					{ recordUsage, timeoutMs: resolveTimeout(selectedAgent ?? ""), sessionId, exec: execAcceptance, skipAcceptance, worktree: params.worktree, maxTurns: resolveMaxTurns(selectedAgent ?? ""), codemode: params.codemode, parentContext: getForkContext(selectedAgent ?? "", params.forkTurns) },
 				);
 				addUsage(spent, result.usage);
 				const isError = isFailedResult(result);

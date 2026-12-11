@@ -239,7 +239,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 ] }
 ```
 
-其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`agentTags`（single 顶层或每个 task/chain 步骤按能力标签选择）、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`maxTurns`、`codemode`、`worktree`、`cwd`、`model`、`thinking`。`codemode` 可放在 single 顶层或每个 task/chain 步骤，覆盖 agent 默认值。chain 的每个步骤可设置 `id`，后续步骤用 `{steps.id}` 引用该步输出，不受 `{previous}` 只能取上一步的限制。
+其它参数：`agentScope`（`user` / `project` / `both`）、`confirmProjectAgents`、`agentTags`（single 顶层或每个 task/chain 步骤按能力标签选择）、`maxOutputChars`、`maxPreviousChars`、`timeoutMs`、`chainTimeoutMs`、`maxTurns`、`codemode`、`forkTurns`、`worktree`、`cwd`、`model`、`thinking`。`codemode` / `forkTurns` 可放在 single 顶层或每个 task/chain 步骤，覆盖 agent 默认值。chain 的每个步骤可设置 `id`，后续步骤用 `{steps.id}` 引用该步输出，不受 `{previous}` 只能取上一步的限制。
 
 模型与思考等级：`model` 接受 `provider/id`，可带 `:thinking` 后缀，用于覆盖本次调用的模型；`thinking` 按任务指定思考等级，优先于模型后缀。两者都可以放在 single 顶层、`tasks[]` 或 `chain[]` 的每一项里。省略时继承主会话模型，思考等级按角色取保守默认（侦查 `low`，其他 `medium`），且任何取值都不得超过主会话当前等级；越界会在启动子进程前显式失败，不会等到链式执行中途才报错。
 
@@ -344,6 +344,7 @@ agent frontmatter 字段见下一节。
 | `writes` | 可选；是否视为写任务；未设置时按 `tools` 含 `edit`/`write` 推断，未声明 `tools` 视为写 |
 | `worktree` | 可选；是否在临时 git worktree 中运行 |
 | `codemode` | 可选；`true` 默认启用 codemode，省略或 `false` 关闭；不会从父会话继承 |
+| `forkTurns` | 可选；带最近 N 个用户轮次的父会话上下文，或 `all`；省略表示不带 |
 | `output` | 可选；`json` 时父进程校验最终输出，解析失败标 `failureKind: "schema"` |
 | `outputSchema` | 可选；内联 JSON 或 cwd 相对路径，按 JSON Schema 子集校验输出 |
 | `maxOutputChars` / `maxPreviousChars` | 回传主上下文的压缩上限 |
@@ -391,6 +392,41 @@ agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文�
 | 任务自包含、边界清晰 | 一句话命令 |
 
 成本也写进了描述：每次调用会起一个独立的 `pi` 进程、看不到主对话、返回的是压缩摘要、有启动延迟。指南还明确写了两条反模式——**先理解问题再委派**，以及**不要把 chain 当例行改动的仪式**；摘要不够清楚时要用更窄的任务重跑，而不是猜。
+
+### 父会话上下文（forkTurns）
+
+`forkTurns` 参考 Codex 的上下文 fork 设计：子代理默认只看自己的任务，需要背景时可选择：
+
+```yaml
+forkTurns: 0      # 默认：完全独立
+forkTurns: 3      # 最近 3 个用户轮次及后续回复
+forkTurns: all    # 当前分支全部 user/assistant 文本
+```
+
+调用参数也可覆盖：`{ "agent": "reviewer", "forkTurns": 3, "task": "..." }`。
+
+安全与边界：
+
+- 只提取当前分支的 `user` / `assistant` 文本、压缩摘要和分支摘要
+- 不包含 system prompt、工具结果、工具调用
+- 默认上限 12 KiB，超出时保留最新内容并标记截断
+- 父会话内容可能包含敏感信息；只对确实需要背景的角色开启
+
+### PTC 式编排
+
+Pi 的 `codemode` 已经提供类似 DSH PTC 的“模型写程序调用工具”能力；本扩展不需要再实现一套：
+
+```js
+const results = await Promise.allSettled([
+  tools.subagent({ agent: "scout", task: "定位认证流程" }),
+  tools.subagent({ agent: "reviewer", task: "审查当前 diff" }),
+]);
+return results.map((result) =>
+  result.status === "fulfilled" ? result.value : String(result.reason),
+);
+```
+
+主 Agent 在 codemode 脚本里可以批量启动 subagent、过滤/汇总结果；子调用仍走完整的 subagent 工具管线。已在 Pi 1.9.1 上实测 `tools.subagent` 返回正常。
 
 ### Codemode 决策
 
