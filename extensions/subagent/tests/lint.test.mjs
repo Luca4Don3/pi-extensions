@@ -45,11 +45,13 @@ test("codemode 与 tools: none / extensions: none 冲突", () => {
 		{ ...base, name: "none-mode", tools: [], codemode: true },
 		{ ...base, name: "no-ext", tools: ["read"], codemode: true, extensions: "none" },
 		{ ...base, name: "explicit-no-ext", tools: ["read", "codemode"], extensions: "none" },
+		{ ...base, name: "deny-codemode", tools: ["read"], codemode: true, disallowedTools: ["codemode"] },
 	];
 	const issues = lintAgents(agents, new Set(["read", "codemode"]));
 	assert.ok(issues.some((issue) => /tools: none/.test(issue.message)));
 	assert.ok(issues.some((issue) => issue.agent === "no-ext" && /extensions: none/.test(issue.message)));
 	assert.ok(issues.some((issue) => issue.agent === "explicit-no-ext" && /extensions: none/.test(issue.message)));
+	assert.ok(issues.some((issue) => issue.agent === "deny-codemode" && /disallowedTools/.test(issue.message)));
 });
 
 test("codemode: false 与显式 tools 冲突时提示", () => {

@@ -15,6 +15,7 @@ import {
 } from "./format.js";
 import { buildChildEnvironment, readSubagentDepth } from "./env.js";
 import { readDefaultReads } from "./default-reads.js";
+import { readGitStatus } from "./git-status.js";
 import { loadOutputSchema, validateAgainstSchema } from "./output-schema.js";
 import { getAgentLimiter, sharedLimiter } from "./limiter.js";
 import { getFinalOutput, hasTextOutput } from "./message-output.js";
@@ -168,9 +169,12 @@ async function runSingleAgentUnqueued(
 	// codemode 与父进程严格隔离：只认 agent 配置或本次调用参数，绝不由父会话继承。
 	// undefined 表示未显式配置：显式 tools 列表自行决定，继承模式默认关闭。
 	const codemode = controls.codemode ?? agent.codemode;
+	const deniedTools = new Set((agent.disallowedTools ?? []).map((tool) => tool.trim()).filter(Boolean));
+	const codemodeDenied = deniedTools.has("codemode");
 	// 显式 tools 列表包含 codemode 也是 opt-in；继承模式未声明时默认关闭。
 	const codemodeEnabled =
-		codemode === true || (codemode === undefined && Boolean(agent.tools?.includes("codemode")));
+		!codemodeDenied &&
+		(codemode === true || (codemode === undefined && Boolean(agent.tools?.includes("codemode"))));
 	// extensions: none 与嵌套/codemode 冲突：需要保留扩展加载。
 	if (
 		agent.extensions === "none" &&
@@ -181,21 +185,24 @@ async function runSingleAgentUnqueued(
 	}
 	// 本地定制：模型与思考等级由调用前解析（含角色默认与主会话上限封顶）。
 	args.push("--model", modelConfig.model, "--thinking", modelConfig.thinkingLevel);
+	const excludeTools = new Set<string>();
 	if (agent.tools && agent.tools.length > 0) {
-		let tools = agent.tools;
+		let tools = agent.tools.filter((tool) => !deniedTools.has(tool));
 		if (codemodeEnabled && !tools.includes("codemode")) tools = [...tools, "codemode"];
 		else if (codemode === false) tools = tools.filter((tool) => tool !== "codemode");
-		args.push("--tools", tools.join(","));
+		if (tools.length > 0) args.push("--tools", tools.join(","));
+		else args.push("--no-tools");
 	} else if (agent.tools) {
 		// 空数组表示 tools: none；显式 none 优先于 codemode。
 		args.push("--no-tools");
-	} else if (codemodeEnabled) {
-		// 继承默认工具集，但显式加入 codemode。
-		args.push("--tools", "+codemode");
+	} else {
+		for (const tool of deniedTools) excludeTools.add(tool);
+		if (codemodeEnabled) args.push("--tools", "+codemode");
 	}
+	if (!codemodeEnabled) excludeTools.add("codemode");
 	// 未启用时强制移除，覆盖 settings 的 +codemode；MCP 自动激活不受 CLI exclude 控制。
-	if (!codemodeEnabled && !(agent.tools && agent.tools.length === 0)) {
-		args.push("--exclude-tools", "codemode");
+	if (excludeTools.size > 0 && !(agent.tools && agent.tools.length === 0)) {
+		args.push("--exclude-tools", [...excludeTools].join(","));
 	}
 
 	let tmpPromptDir: string | null = null;
@@ -272,9 +279,11 @@ async function runSingleAgentUnqueued(
 		const preloaded = agent.defaultReads?.length
 			? await readDefaultReads(effectiveCwd, agent.defaultReads)
 			: undefined;
+		const gitStatus = agent.gitStatus ? await readGitStatus(effectiveCwd) : undefined;
 		const boundedSystemPrompt = [
 			agent.systemPrompt.trim(),
 			preloaded?.text,
+			gitStatus ? `## Git status\n\n\`\`\`\n${gitStatus}\n\`\`\`` : undefined,
 			controls.parentContext,
 			buildSubagentOutputPolicy(maxOutputChars),
 		]

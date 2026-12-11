@@ -52,6 +52,14 @@ export interface AgentConfig {
 	worktree?: boolean;
 	/** 是否默认启用 codemode；未声明时关闭，且不继承父进程。 */
 	codemode?: boolean;
+	/** 工具黑名单；在 tools allow-list 之后移除，省略表示不限制。 */
+	disallowedTools?: string[];
+	/** 是否把当前 git status 快照注入系统提示。 */
+	gitStatus?: boolean;
+	/** 任务输入最大字符数；超过后拒绝启动。 */
+	maxTaskChars?: number;
+	/** 任务输入黑名单（大小写不敏感的纯文本子串）。 */
+	denyTaskPatterns?: string[];
 	/** 带多少轮父会话上下文（最近 N 个用户消息）或 all；未声明表示不带。 */
 	forkTurns?: number | "all";
 	/** 是否继承项目/全局 AGENTS.md；false 时传 --no-context-files。 */
@@ -212,6 +220,12 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 		const worktree = worktreeValue === "true" ? true : worktreeValue === "false" ? false : undefined;
 		const codemode = readBoolean(raw.codemode);
 		const forkTurns = readForkTurns(raw.forkTurns);
+		const disallowedTools = readStringList(raw.disallowedTools ?? raw.disallowed_tools);
+		const gitStatus = readBoolean(raw.gitStatus ?? raw.git_status);
+		const maxTaskCharsRaw = Number(raw.maxTaskChars ?? raw.max_task_chars);
+		const maxTaskChars =
+			Number.isInteger(maxTaskCharsRaw) && maxTaskCharsRaw > 0 ? maxTaskCharsRaw : undefined;
+		const denyTaskPatterns = readStringList(raw.denyTaskPatterns ?? raw.deny_task_patterns);
 
 		agents.push({
 			name: frontmatter.name,
@@ -238,6 +252,10 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 			worktree,
 			codemode,
 			forkTurns,
+			disallowedTools,
+			gitStatus,
+			maxTaskChars,
+			denyTaskPatterns,
 			inheritContextFiles,
 			skills,
 			extensions,
