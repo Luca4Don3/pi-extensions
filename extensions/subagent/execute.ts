@@ -44,9 +44,10 @@ import {
 } from "./background.js";
 import { notifyBackgroundJob } from "./background-tool.js";
 import { appendAudit, shouldPersistOutput, writeArtifact } from "./artifact.js";
-import { markBackgroundRunning } from "./background.js";
+import { markBackgroundRunning, recordBackgroundWorktree } from "./background.js";
 import { startLiveSession } from "./live-runner.js";
 import { inferWrites } from "./write-lock.js";
+import { createWorktree, finalizeWorktree, type WorktreeInfo } from "./worktree.js";
 import {
 	magpieRoutingEnabled,
 	readMagpieSubagentSettings,
@@ -636,19 +637,20 @@ export async function executeSubagent(
 						isError: true,
 					};
 				}
-				if (params.worktree || liveAgent.worktree) {
-					return {
-						content: [
-							{
-								type: "text",
-								text: "live 暂不支持 worktree；请去掉 worktree，或使用普通 background。",
-							},
-						],
-						details: makeDetails("single")([]),
-						isError: true,
-					};
+				let liveCwd = params.cwd ?? resumeCwd ?? ctx.cwd;
+				let liveWorktree: WorktreeInfo | undefined;
+				if (params.worktree ?? liveAgent.worktree) {
+					try {
+						liveWorktree = await createWorktree(liveCwd, `${selectedAgent} live`);
+						liveCwd = liveWorktree.path;
+					} catch (error) {
+						return {
+							content: [{ type: "text", text: `live worktree 创建失败：${(error as Error).message}` }],
+							details: makeDetails("single")([]),
+							isError: true,
+						};
+					}
 				}
-				const liveCwd = params.cwd ?? resumeCwd ?? ctx.cwd;
 				const job = createBackgroundJob(selectedAgent, params.task, { cwd: liveCwd, live: true });
 				const callbacks = {
 					onRunning: () => markBackgroundRunning(job),
@@ -716,10 +718,27 @@ export async function executeSubagent(
 							skipAcceptance,
 							output: liveAgent.output,
 							outputSchema: liveAgent.outputSchema,
+							onStop: async () => {
+								if (!liveWorktree) return;
+								try {
+									const info = await finalizeWorktree(liveWorktree, `${selectedAgent} live`);
+									recordBackgroundWorktree(job, info);
+								} catch (error) {
+									job.error = `worktree 收尾失败：${(error as Error).message}`;
+									failBackgroundJob(job, error);
+								}
+							},
 						},
 						callbacks,
 					);
 				} catch (error) {
+					if (liveWorktree) {
+						try {
+							await finalizeWorktree(liveWorktree, `${selectedAgent} live`);
+						} catch {
+							// start failure is the primary error.
+						}
+					}
 					failBackgroundJob(job, error);
 					notifyBackgroundJob(pi, job);
 					return {

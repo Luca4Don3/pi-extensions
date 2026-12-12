@@ -192,6 +192,7 @@ export const BackgroundJobsParams = Type.Object({
 		"message",
 		"inbox",
 		"wait_agent",
+		"close",
 	] as const, {
 		description: "list: 列出任务；status: 查看一个任务；wait: 等待完成；cancel: 请求取消。",
 	}),

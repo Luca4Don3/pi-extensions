@@ -274,7 +274,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | `codemode` | single / task / chain | 本次是否启用 codemode；不继承父会话 |
 | `forkTurns` | single / task / chain | 带最近 N 个用户轮次或（agent 配置）`all` 的父会话上下文 |
 | `background` | single | 后台启动，立即返回 `jobId` |
-| `live` | single + background | 使用 RPC 长连接；支持写任务写锁、verify、JSON 契约；暂不支持 worktree |
+| `live` | single + background | 使用 RPC 长连接；支持写锁、verify、JSON 契约和 worktree 收尾 |
 | `taskId` | single | 恢复后台 job 的子会话；需同时提供 `task` |
 | `worktree` | single / parallel | 在临时 git worktree 运行；chain 拒绝 |
 | `cwd` | single / task / chain | 工作目录；续聊默认使用原 job cwd |
@@ -286,7 +286,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 | 参数 | 说明 |
 | --- | --- |
-| `action` | `list` / `tree` / `status` / `wait` / `cancel` / `interrupt` / `send` / `message` / `inbox` / `wait_agent` |
+| `action` | `list` / `tree` / `status` / `wait` / `cancel` / `interrupt` / `send` / `message` / `inbox` / `wait_agent` / `close` |
 | `jobId` | `status` / `wait` / `cancel` / `interrupt` / `send` 必填 |
 | `task` | `send` 必填；当前 run 完成后继续执行 |
 | `text` | `message` 必填；写入目标 job 的 mailbox |
@@ -521,13 +521,15 @@ agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文�
 - job 元数据与子 session 落盘到 `PI_SUBAGENT_JOB_DIR`（默认系统临时目录下的 `pi-subagent-jobs`）
 - 父进程重启后，运行中的旧 job 会标记为 `interrupted`，可通过 `taskId` 续聊；不会接管旧进程
 - 同一个子会话同时只允许一个运行中的 job；嵌套后台 job 会记录 `parentJobId`；`tree` 可查看父子层级
+- `close` 停止 live session；worktree 会在此时提交并返回分支
 - `message` 写入双向 mailbox；子代理可用 `subagent-message` 回传，用 `subagent-inbox` 读取父/团队消息
 - `inbox` 查看目标 job 的消息；`wait_agent` 等待指定来源的新消息
 - 子进程通过 `PI_SUBAGENT_JOB_ID` 传递当前 job 身份，只用于层级记录，不参与权限判断
 - `subagent-jobs` 支持 `interrupt`，等价于取消运行中的 job
 - 已完成 job 默认保留 7 天，可用 `PI_SUBAGENT_JOB_MAX_AGE_DAYS` 调整；超期会清理 job 文件和对应 session（被其他 job 共享的 session 会保留）
 - 仅支持 `single`，`parallel` / `chain` 仍走前台等待
-- `live: true` 使用 `pi --mode rpc` 长连接，支持运行中 steer；写任务每轮持有写锁，verify 和 JSON 输出契约按轮执行；暂不支持 worktree
+- `live: true` 使用 `pi --mode rpc` 长连接，支持运行中 steer；写任务每轮持有写锁，verify 和 JSON 输出契约按轮执行
+- live worktree 在 `subagent-jobs close` 或会话退出时提交改动并返回 `pi-agent-*` 分支；不 close 会保持工作树占用
 - live 子进程在后台保留，父会话退出时统一停止；RPC 进程不跨父进程重启接管
 
 ### 父会话上下文（forkTurns）

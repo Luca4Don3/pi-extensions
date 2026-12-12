@@ -47,6 +47,9 @@ export interface BackgroundJob {
 	live?: boolean;
 	/** 轻量任务消息/邮箱记录。 */
 	mailbox: MailboxMessage[];
+	/** live worktree 最终分支。 */
+	worktreeBranch?: string;
+	worktreeMergeCommand?: string;
 }
 
 export interface MailboxMessage {
@@ -74,6 +77,8 @@ interface StoredJob {
 	followUps?: string[];
 	live?: boolean;
 	mailbox?: MailboxMessage[];
+	worktreeBranch?: string;
+	worktreeMergeCommand?: string;
 }
 
 const jobs = new Map<string, BackgroundJob>();
@@ -142,6 +147,8 @@ function toStored(job: BackgroundJob): StoredJob {
 		followUps: job.followUps,
 		live: job.live,
 		mailbox: job.mailbox,
+		worktreeBranch: job.worktreeBranch,
+		worktreeMergeCommand: job.worktreeMergeCommand,
 	};
 }
 
@@ -185,6 +192,9 @@ function fromStored(stored: StoredJob): BackgroundJob | undefined {
 						Boolean(item) && typeof item.text === "string" && Number.isFinite(item.ts),
 				)
 			: [],
+		worktreeBranch: typeof stored.worktreeBranch === "string" ? stored.worktreeBranch : undefined,
+		worktreeMergeCommand:
+			typeof stored.worktreeMergeCommand === "string" ? stored.worktreeMergeCommand : undefined,
 	};
 }
 
@@ -317,6 +327,15 @@ export function completeBackgroundJob(job: BackgroundJob, result: SingleResult):
 			? "failed"
 			: "completed";
 	finishPersisted(job, status, result);
+}
+
+export function recordBackgroundWorktree(
+	job: BackgroundJob,
+	info: { branch?: string; mergeCommand?: string },
+): void {
+	job.worktreeBranch = info.branch;
+	job.worktreeMergeCommand = info.mergeCommand;
+	persist(job);
 }
 
 export function markBackgroundRunning(job: BackgroundJob): void {
