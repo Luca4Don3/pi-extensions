@@ -14,7 +14,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { cleanupArtifacts } from "./artifact.js";
-import { registerAuditCommand, registerDoctorCommand } from "./commands.js";
+import { registerAuditCommand, registerDoctorCommand, registerJobsCommand } from "./commands.js";
 import { executeSubagent } from "./execute.js";
 import { BackgroundJobsParams, SubagentParams } from "./params.js";
 import { renderCall, renderResult } from "./render.js";
@@ -115,4 +115,5 @@ export default function (pi: ExtensionAPI) {
 
 	registerDoctorCommand(pi);
 	registerAuditCommand(pi);
+	registerJobsCommand(pi);
 }

@@ -228,7 +228,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | 工具与权限 | `tools`、`disallowedTools`、`codemode` 显式启用、`writes`、`allowed_subagents`、嵌套深度、项目 agent 确认 |
 | 可靠性 | 超时、整链时限、`maxTurns`、空回答判失败、`failureKind`、输入护栏、HITL 审批、输出上限、JSON / `outputSchema`、`verify` 验收 |
 | 隔离 | 同仓库写锁 + 跨进程锁、opt-in worktree、`unsetEnv`、路径与 symlink 防护 |
-| 观测与运维 | audit、artifact、`/subagent-doctor`、`/subagent-audit`、`subagent-jobs`、任务树/mailbox、进度节流 |
+| 观测与运维 | audit、artifact、`/subagent-doctor`、`/subagent-audit`、`subagent-jobs`、`/subagent-jobs` 任务树、mailbox、进度节流 |
 | 成本 | `PI_SUBAGENT_MAX_COST_USD`、`PI_SUBAGENT_MAX_TOKENS` |
 
 三种前台模式：
@@ -343,6 +343,7 @@ worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree:
 
 - `/subagent-doctor`：agent 数量与来源、内置覆盖、标签汇总（重复标签会标记 `agentTags` 歧义）、无标签角色、codemode 状态、forkTurns、并发池、嵌套深度、worktree 残留、落盘统计、静态配置检查
 - `subagent-jobs`：查询、等待或取消 `background: true` 启动的后台子代理
+- `/subagent-jobs`：在 TUI 中查看后台任务树、父子层级与完成摘要（handback）
 - `/subagent-audit [days]`：汇总最近 N 天（默认 7）的调用次数、失败分类、按天趋势、成本/tokens 与最近失败样本
 
 最终摘要、结果详情和链式上下文合并最后一条含文本的助手消息中的全部合法文本块，忽略思考及工具调用块，再按输出长度限制压缩。
