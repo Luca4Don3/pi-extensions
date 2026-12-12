@@ -9,7 +9,7 @@ import { collectAuditRecords, formatAuditSummary, summarizeAudit } from "./audit
 import { listBackgroundJobs } from "./background.js";
 import { formatJobTree } from "./background-tool.js";
 import { lintAgents } from "./lint.js";
-import { readMagpieSubagentSettings } from "./magpie-config.js";
+import { MAGPIE_ROUTING_ENV, magpieRoutingEnabled, readMagpieSubagentSettings } from "./magpie-config.js";
 import { checkModel } from "./model-check.js";
 import { MODEL_SCOPE_ENV, resolveModelScope } from "./model-scope.js";
 
@@ -38,7 +38,8 @@ export function registerDoctorCommand(pi: ExtensionAPI): void {
 				.map(([tag, names]) => ({ tag, agents: names.sort() }))
 				.sort((a, b) => b.agents.length - a.agents.length || a.tag.localeCompare(b.tag));
 			const untaggedAgents = discovery.agents.filter((agent) => !agent.tags?.length).map((agent) => agent.name);
-			const magpieSettings = readMagpieSubagentSettings();
+			const magpieEnabled = magpieRoutingEnabled();
+			const magpieSettings = magpieEnabled ? readMagpieSubagentSettings() : undefined;
 			const registryModels = ctx.modelRegistry?.getAll?.() ?? [];
 			const candidates = registryModels.map((model) => ({ provider: model.provider, id: model.id }));
 			if (candidates.length > 0) {
@@ -99,6 +100,11 @@ export function registerDoctorCommand(pi: ExtensionAPI): void {
 						key: ARTIFACT_MAX_AGE_DAYS_ENV,
 						raw: process.env[ARTIFACT_MAX_AGE_DAYS_ENV],
 						effective: `${auditMaxAgeDays} 天`,
+					},
+					{
+						key: MAGPIE_ROUTING_ENV,
+						raw: process.env[MAGPIE_ROUTING_ENV],
+						effective: magpieEnabled ? "开启" : "关闭（默认）",
 					},
 					{
 						key: SKIP_ACCEPTANCE_ENV,
