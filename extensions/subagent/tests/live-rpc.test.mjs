@@ -12,6 +12,7 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url);
 const indexModule = await jiti.import(new URL("../index.ts", import.meta.url).pathname);
 const liveModule = await jiti.import(new URL("../live-runner.ts", import.meta.url).pathname);
+const backgroundModule = await jiti.import(new URL("../background.ts", import.meta.url).pathname);
 
 const dir = fs.mkdtempSync(join(resolve(".temp"), "subagent-live-"));
 process.env.PI_SUBAGENT_JOB_DIR = join(dir, "jobs");
@@ -20,6 +21,14 @@ fs.mkdirSync(agentsDir, { recursive: true });
 fs.writeFileSync(
 	join(agentsDir, "live.md"),
 	`---\nname: live\ndescription: live fixture\ntools: read\n---\nReply with the task.\n`,
+);
+fs.writeFileSync(
+	join(agentsDir, "live-write.md"),
+	`---\nname: live-write\ndescription: live write fixture\ntools: write\n---\nWrite safely.\n`,
+);
+fs.writeFileSync(
+	join(agentsDir, "live-verify.md"),
+	`---\nname: live-verify\ndescription: live verify fixture\ntools: read\nverify: "true"\n---\nVerify.\n`,
 );
 
 const rpc = join(dir, "fake-rpc.cjs");
@@ -96,4 +105,20 @@ test("live 支持 steer 运行中的任务", async () => {
 	assert.match(sent.content[0].text, /steer|下一轮/);
 	const waited = await jobs({ action: "wait", jobId, timeoutMs: 5000 });
 	assert.match(waited.content[0].text, /long|change|STEER/);
+});
+
+test("live 支持写任务与 verify", async () => {
+	const started = await invoke({ agent: "live-write", background: true, live: true, task: "write" });
+	assert.match(started.content[0].text, /live 后台已启动/);
+	const writeId = /bg-[a-z0-9]+/.exec(started.content[0].text)?.[0];
+	assert.ok(writeId);
+	const written = await jobs({ action: "wait", jobId: writeId, timeoutMs: 5000 });
+	assert.match(written.content[0].text, /ECHO:/);
+
+	const verified = await invoke({ agent: "live-verify", background: true, live: true, task: "verify" });
+	const verifyId = /bg-[a-z0-9]+/.exec(verified.content[0].text)?.[0];
+	assert.ok(verifyId);
+	await jobs({ action: "wait", jobId: verifyId, timeoutMs: 5000 });
+	const job = backgroundModule.getBackgroundJob(verifyId);
+	assert.equal(job.result?.acceptance?.passed, true);
 });

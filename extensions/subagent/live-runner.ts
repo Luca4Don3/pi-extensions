@@ -2,8 +2,8 @@
  * RPC 长连接后台子代理（live）。
  *
  * 与默认的一次性 JSON 子进程不同，这里用 RpcClient 保持子进程存活，允许
- * 运行中 steer，或在空闲时用同一 session 继续。当前只支持只读、无 worktree、
- * 无 verify 的 single 任务；写任务请使用普通 background 队列。
+ * 运行中 steer，或在空闲时用同一 session 继续。写任务在每一轮持有写锁；
+ * verify 和 JSON 输出契约按轮执行。worktree 仍只支持普通 background。
  */
 
 import * as fs from "node:fs";
@@ -12,11 +12,14 @@ import * as path from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
 import { RpcClient } from "@earendil-works/pi-coding-agent";
 import type { AgentConfig } from "./agents.js";
-import { buildSubagentOutputPolicy } from "./format.js";
+import { buildSubagentOutputPolicy, parseStructuredOutput } from "./format.js";
 import { buildChildEnvironment, readSubagentDepth } from "./env.js";
 import { readDefaultReads } from "./default-reads.js";
 import { readGitStatus } from "./git-status.js";
-import { hasTextOutput } from "./message-output.js";
+import { getFinalOutput, hasTextOutput } from "./message-output.js";
+import { loadOutputSchema, validateAgainstSchema } from "./output-schema.js";
+import { getWriteLock } from "./write-lock.js";
+import { runAcceptance, type AcceptanceExec } from "./acceptance.js";
 import type { ResolvedModelConfig } from "./model-config.js";
 import { accumulateUsage, createUsageStats } from "./usage.js";
 import type { SingleResult } from "./types.js";
@@ -40,6 +43,13 @@ export interface LiveInput {
 	codemode?: boolean;
 	timeoutMs: number;
 	session: { id: string; dir: string };
+	writes?: boolean;
+	verify?: string;
+	verifyTimeoutMs?: number;
+	exec?: AcceptanceExec;
+	skipAcceptance?: boolean;
+	output?: "json";
+	outputSchema?: string;
 }
 
 interface LiveSession {
@@ -154,18 +164,78 @@ function makeResult(input: LiveInput, messages: Message[]): SingleResult {
 	return result;
 }
 
+async function applyOutputContract(input: LiveInput, result: SingleResult): Promise<void> {
+	if (input.output !== "json" || result.exitCode !== 0 || result.failureKind || !hasTextOutput(result.messages)) {
+		return;
+	}
+	let parsed: unknown;
+	try {
+		parsed = parseStructuredOutput(getFinalOutput(result.messages));
+	} catch (error) {
+		result.failureKind = "schema";
+		result.stopReason = "schema";
+		result.errorMessage = `输出不是合法 JSON：${(error as Error).message}`;
+		return;
+	}
+	if (input.outputSchema) {
+		try {
+			const schema = await loadOutputSchema(input.outputSchema, input.cwd);
+			const errors = validateAgainstSchema(parsed, schema);
+			if (errors.length > 0) throw new Error(errors.slice(0, 5).join("; "));
+		} catch (error) {
+			result.failureKind = "schema";
+			result.stopReason = "schema";
+			result.errorMessage = `输出不符合 outputSchema：${(error as Error).message}`;
+			return;
+		}
+	}
+	result.structuredOutput = parsed;
+}
+
+async function applyAcceptance(input: LiveInput, result: SingleResult): Promise<void> {
+	const command = input.verify?.trim();
+	if (
+		!command ||
+		!input.exec ||
+		input.skipAcceptance ||
+		result.exitCode !== 0 ||
+		result.failureKind ||
+		!hasTextOutput(result.messages)
+	) {
+		return;
+	}
+	const acceptance = await runAcceptance({
+		command,
+		cwd: input.cwd,
+		timeoutMs: input.verifyTimeoutMs ?? 5 * 60 * 1000,
+		exec: input.exec,
+	});
+	result.acceptance = acceptance;
+	if (!acceptance.passed) {
+		result.failureKind = "acceptance";
+		result.stopReason = "acceptance";
+		result.errorMessage = `验收命令失败（${command}，exit ${acceptance.exitCode}）：${acceptance.output || "(无输出)"}`;
+	}
+}
+
 async function runTurn(session: LiveSession, task: string): Promise<void> {
 	const { client, input, callbacks } = session;
 	session.running = true;
 	callbacks.onRunning();
-	try {
+	const turn = async () => {
 		await client.prompt(`Task: ${task}`);
 		await client.waitForIdle(input.timeoutMs);
 		const all = (await client.getMessages()) as unknown[];
 		const messages = all.slice(session.previousCount) as Message[];
 		session.previousCount = all.length;
 		const result = makeResult(input, messages);
+		await applyOutputContract(input, result);
+		await applyAcceptance(input, result);
 		callbacks.onResult(result);
+	};
+	try {
+		if (input.writes) await getWriteLock(input.cwd).run(turn);
+		else await turn();
 	} catch (error) {
 		callbacks.onError(error);
 		void stopLiveSession(session.jobId);
