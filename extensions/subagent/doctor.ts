@@ -120,6 +120,7 @@ function formatAgent(agent: AgentConfig, builtinNames: readonly string[] = []): 
 	if (agent.maxTaskChars) parts.push(`maxTaskChars=${agent.maxTaskChars}`);
 	if (agent.denyTaskPatterns?.length) parts.push(`denyTaskPatterns=${agent.denyTaskPatterns.length}`);
 	if (agent.requiresApproval) parts.push("approval=required");
+	if (agent.inputClassifier) parts.push(`classifier=${agent.inputClassifier.model}`);
 	if (agent.source !== "builtin" && builtinNames.includes(agent.name)) parts.push("覆盖 builtin");
 	if (agent.skills === "inherit") parts.push("skills=inherit");
 	else if (agent.skills?.length) parts.push(`skills=${agent.skills.join(",")}`);

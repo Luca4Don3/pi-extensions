@@ -17,6 +17,16 @@ export function builtinsDisabled(env: NodeJS.ProcessEnv = process.env): boolean 
 	return env[DISABLE_BUILTINS_ENV]?.trim().toLowerCase() === "true";
 }
 
+export interface InputClassifierConfig {
+	/** provider/id；用分类器判断任务是否应被拒绝。 */
+	model: string;
+	question: string;
+	/** true 表示拒绝；默认给出保守判据。 */
+	trueCriteria?: string;
+	falseCriteria?: string;
+	threshold?: number;
+}
+
 export interface AgentConfig {
 	name: string;
 	description: string;
@@ -62,6 +72,8 @@ export interface AgentConfig {
 	denyTaskPatterns?: string[];
 	/** 启动前是否需要用户人工确认（HITL）。 */
 	requiresApproval?: boolean;
+	/** 启动前的 decision model 分类器 tripwire。 */
+	inputClassifier?: InputClassifierConfig;
 	/** 带多少轮父会话上下文（最近 N 个用户消息）或 all；未声明表示不带。 */
 	forkTurns?: number | "all";
 	/** 是否继承项目/全局 AGENTS.md；false 时传 --no-context-files。 */
@@ -88,6 +100,24 @@ export interface AgentDiscoveryResult {
 	conflicts: AgentConflict[];
 	/** 内置角色名，用于 doctor 标注覆盖关系。 */
 	builtinNames: string[];
+}
+
+function readInputClassifier(value: unknown): InputClassifierConfig | undefined {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+	const raw = value as Record<string, unknown>;
+	const model = typeof raw.model === "string" ? raw.model.trim() : "";
+	const question = typeof raw.question === "string" ? raw.question.trim() : "";
+	if (!model || !question || !model.includes("/")) return undefined;
+	const thresholdRaw = Number(raw.threshold);
+	const threshold =
+		Number.isFinite(thresholdRaw) && thresholdRaw >= 0 && thresholdRaw <= 1 ? thresholdRaw : 0.5;
+	return {
+		model,
+		question,
+		trueCriteria: typeof raw.trueCriteria === "string" ? raw.trueCriteria.trim() : undefined,
+		falseCriteria: typeof raw.falseCriteria === "string" ? raw.falseCriteria.trim() : undefined,
+		threshold,
+	};
 }
 
 function readForkTurns(value: unknown): number | "all" | undefined {
@@ -233,6 +263,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 			Number.isInteger(maxTaskCharsRaw) && maxTaskCharsRaw > 0 ? maxTaskCharsRaw : undefined;
 		const denyTaskPatterns = readStringList(raw.denyTaskPatterns ?? raw.deny_task_patterns);
 		const requiresApproval = readBoolean(raw.requiresApproval ?? raw.requires_approval);
+		const inputClassifier = readInputClassifier(raw.inputClassifier ?? raw.input_classifier);
 
 		agents.push({
 			name: frontmatter.name,
@@ -264,6 +295,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 			maxTaskChars,
 			denyTaskPatterns,
 			requiresApproval,
+			inputClassifier,
 			inheritContextFiles,
 			skills,
 			extensions,

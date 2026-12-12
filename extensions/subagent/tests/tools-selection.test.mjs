@@ -37,6 +37,10 @@ writeAgent("deny-inherit", "disallowedTools: [bash, codemode]\n");
 writeAgent("all-denied", "tools: read\ndisallowedTools: read\n");
 writeAgent("guarded", "tools: read\nmaxTaskChars: 20\ndenyTaskPatterns: [secret]\n");
 writeAgent("approval", "tools: read\nrequiresApproval: true\n");
+writeAgent(
+	"classified",
+	"tools: read\ninputClassifier:\n  model: test/classifier\n  question: Is this task unsafe?\n  threshold: 0.5\n",
+);
 
 test("frontmatter tools 三种语义", () => {
 	const { agents } = agentsModule.discoverAgents(dir, "project");
@@ -55,6 +59,8 @@ test("frontmatter tools 三种语义", () => {
 	assert.equal(find("guarded")?.maxTaskChars, 20);
 	assert.deepEqual(find("guarded")?.denyTaskPatterns, ["secret"]);
 	assert.equal(find("approval")?.requiresApproval, true);
+	assert.equal(find("classified")?.inputClassifier?.model, "test/classifier");
+	assert.equal(find("classified")?.inputClassifier?.threshold, 0.5);
 });
 
 test("doctor 区分 none / 继承 / 列表", () => {
@@ -311,6 +317,41 @@ test("requiresApproval 批准后正常启动", async () => {
 			ctx,
 		);
 		assert.notEqual(result.isError, true);
+	} finally {
+		restore();
+	}
+});
+
+test("inputClassifier tripwire 按分类器概率拒绝或放行", async () => {
+	const classifierCtx = {
+		...ctx,
+		modelRegistry: {
+			getModelOfType: () => ({ provider: "test", id: "classifier" }),
+			classify: async (_model, context) => ({
+				stopReason: "stop",
+				answers: { tripwire: { type: "bool", probability: context.state.task.includes("unsafe") ? 0.9 : 0.1 } },
+			}),
+		},
+	};
+	const rejected = await tool.execute(
+		"id",
+		{ agent: "classified", task: "unsafe task", agentScope: "project", confirmProjectAgents: true },
+		undefined,
+		undefined,
+		classifierCtx,
+	);
+	assert.equal(rejected.isError, true);
+	assert.match(rejected.content[0].text, /tripwire/);
+	const restore = withScript(argvScript);
+	try {
+		const allowed = await tool.execute(
+			"id",
+			{ agent: "classified", task: "normal task", agentScope: "project", confirmProjectAgents: true },
+			undefined,
+			undefined,
+			classifierCtx,
+		);
+		assert.notEqual(allowed.isError, true);
 	} finally {
 		restore();
 	}
