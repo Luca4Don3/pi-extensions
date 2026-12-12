@@ -44,6 +44,14 @@ export interface BackgroundJob {
 	followUps: string[];
 	/** 是否使用 RPC 长连接（live）后台任务。 */
 	live?: boolean;
+	/** 轻量任务消息/邮箱记录。 */
+	mailbox: MailboxMessage[];
+}
+
+export interface MailboxMessage {
+	from?: string;
+	text: string;
+	ts: number;
 }
 
 interface StoredJob {
@@ -64,6 +72,7 @@ interface StoredJob {
 	artifactPath?: string;
 	followUps?: string[];
 	live?: boolean;
+	mailbox?: MailboxMessage[];
 }
 
 const jobs = new Map<string, BackgroundJob>();
@@ -126,6 +135,7 @@ function toStored(job: BackgroundJob): StoredJob {
 		artifactPath: job.artifactPath,
 		followUps: job.followUps,
 		live: job.live,
+		mailbox: job.mailbox,
 	};
 }
 
@@ -163,6 +173,12 @@ function fromStored(stored: StoredJob): BackgroundJob | undefined {
 		artifactPath: stored.artifactPath,
 		followUps: Array.isArray(stored.followUps) ? stored.followUps : [],
 		live: stored.live === true,
+		mailbox: Array.isArray(stored.mailbox)
+			? stored.mailbox.filter(
+					(item): item is MailboxMessage =>
+						Boolean(item) && typeof item.text === "string" && Number.isFinite(item.ts),
+				)
+			: [],
 	};
 }
 
@@ -253,6 +269,7 @@ export function createBackgroundJob(
 		status: "running",
 		controller: new AbortController(),
 		followUps: [],
+		mailbox: [],
 	};
 	jobs.set(id, job);
 	persist(job);
@@ -306,6 +323,16 @@ export function markBackgroundRunning(job: BackgroundJob): void {
 export function failBackgroundJob(job: BackgroundJob, error: unknown): void {
 	job.error = error instanceof Error ? error.message : String(error);
 	finishPersisted(job, job.controller.signal.aborted ? "cancelled" : "failed");
+}
+
+export function addMailboxMessage(id: string, text: string, from?: string): boolean {
+	ensureLoaded();
+	const job = jobs.get(id);
+	if (!job) return false;
+	job.mailbox.push({ text, from: from?.trim() || undefined, ts: Date.now() });
+	if (job.mailbox.length > 50) job.mailbox.shift();
+	persist(job);
+	return true;
 }
 
 export function queueBackgroundTask(id: string, task: string): "queued" | "not-running" | "full" {

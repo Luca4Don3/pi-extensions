@@ -1,6 +1,6 @@
 {
   "name": "@luca4don3/pi-extension-subagent",
-  "version": "2.8.0",
+  "version": "2.9.0",
   "private": true,
   "description": "Standalone entry for the subagent extension of the pi-extensions collection.",
   "type": "module",
