@@ -10,7 +10,7 @@ import {
 import { compactText, withArtifactNote } from "./format.js";
 import { getFinalOutput } from "./message-output.js";
 import type { BackgroundJobsParamsType } from "./params.js";
-import { sendLiveTask, stopLiveSession } from "./live-runner.js";
+import { isLiveSession, sendLiveTask, stopLiveSession } from "./live-runner.js";
 import { appendMailboxMessage, readMailboxMessages, waitForMailboxMessage } from "./mailbox.js";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 300_000;
@@ -39,6 +39,8 @@ function formatJob(job: BackgroundJob, includeOutput = false): string {
 	const failureKind = job.result?.failureKind ?? job.failureKind;
 	if (failureKind) lines.push("", `failureKind: ${failureKind}`);
 	if (!job.result && job.artifactPath) lines.push("", `artifact: ${job.artifactPath}`);
+	if (job.worktreeBranch) lines.push("", `worktree branch: ${job.worktreeBranch}`);
+	if (job.worktreeMergeCommand) lines.push(`merge: ${job.worktreeMergeCommand}`);
 	const mailbox = readMailboxMessages(job.id);
 	const mailboxMessages = mailbox.length > 0 ? mailbox : job.mailbox.map((message) => ({ ...message, id: "", from: message.from ?? "parent" }));
 	if (mailboxMessages.length > 0) {
@@ -134,6 +136,14 @@ export async function executeBackgroundJobs(
 	}
 	const job = requireJob(params.jobId);
 	if (typeof job === "string") return { text: job, isError: true };
+	if (params.action === "close") {
+		if (!job.live || !isLiveSession(job.id)) {
+			return { text: `${job.id} 不是运行中的 live session。`, isError: true };
+		}
+		await stopLiveSession(job.id);
+		const updated = getBackgroundJob(job.id);
+		return { text: formatJob(updated ?? job, true), isError: false };
+	}
 	if (params.action === "status") {
 		return { text: formatJob(job, true), isError: job.status === "failed" };
 	}

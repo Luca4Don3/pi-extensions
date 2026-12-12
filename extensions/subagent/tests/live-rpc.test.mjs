@@ -3,6 +3,7 @@
  */
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -25,6 +26,10 @@ fs.writeFileSync(
 fs.writeFileSync(
 	join(agentsDir, "live-write.md"),
 	`---\nname: live-write\ndescription: live write fixture\ntools: write\n---\nWrite safely.\n`,
+);
+fs.writeFileSync(
+	join(agentsDir, "live-worktree.md"),
+	`---\nname: live-worktree\ndescription: live worktree fixture\ntools: write\nworktree: true\n---\nWrite safely.\n`,
 );
 fs.writeFileSync(
 	join(agentsDir, "live-verify.md"),
@@ -121,4 +126,39 @@ test("live 支持写任务与 verify", async () => {
 	await jobs({ action: "wait", jobId: verifyId, timeoutMs: 5000 });
 	const job = backgroundModule.getBackgroundJob(verifyId);
 	assert.equal(job.result?.acceptance?.passed, true);
+});
+
+test("live worktree 在 close 时提交并返回分支", async () => {
+	execFileSync("git", ["init", "-q"], { cwd: dir });
+	execFileSync("git", ["config", "user.name", "test"], { cwd: dir });
+	execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+	fs.writeFileSync(join(dir, "base.txt"), "base");
+	execFileSync("git", ["add", "-A"], { cwd: dir });
+	execFileSync("git", ["commit", "-qm", "init"], { cwd: dir });
+	const worktreeRpc = join(dir, "fake-rpc-worktree.cjs");
+	fs.writeFileSync(
+		worktreeRpc,
+		`const fs=require("node:fs");const readline=require("node:readline");let messages=[];
+const out=o=>process.stdout.write(JSON.stringify(o)+"\\n");
+const assistant=text=>({role:"assistant",content:[{type:"text",text}],usage:{input:1,output:1,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:"stop",provider:"test",model:"test",api:"test",timestamp:Date.now()});
+readline.createInterface({input:process.stdin}).on("line",line=>{const c=JSON.parse(line);const id=c.id;if(!id)return;
+if(c.type==="prompt"){fs.writeFileSync("live-out.txt","from-live");out({id,type:"response",command:"prompt",success:true,data:{disposition:"started"}});messages.push({role:"user",content:c.message,timestamp:Date.now()});messages.push(assistant("DONE"));out({type:"message_end",message:messages.at(-1)});out({type:"agent_settled",aborted:false})}
+else if(c.type==="get_messages")out({id,type:"response",command:"get_messages",success:true,data:{messages}});
+else if(c.type==="abort"){out({id,type:"response",command:"abort",success:true});out({type:"agent_settled",aborted:true})}
+else out({id,type:"response",command:c.type,success:false,error:"unsupported"})});
+process.on("SIGTERM",()=>process.exit(0));`,
+	);
+	const previousRpc = process.env.PI_SUBAGENT_RPC_CLI;
+	process.env.PI_SUBAGENT_RPC_CLI = worktreeRpc;
+	try {
+		const started = await invoke({ agent: "live-worktree", background: true, live: true, task: "write" });
+		const jobId = /bg-[a-z0-9]+/.exec(started.content[0].text)?.[0];
+		assert.ok(jobId);
+		await jobs({ action: "wait", jobId, timeoutMs: 5000 });
+		const closed = await jobs({ action: "close", jobId });
+		assert.match(closed.content[0].text, /worktree branch: pi-agent-/);
+	} finally {
+		if (previousRpc === undefined) delete process.env.PI_SUBAGENT_RPC_CLI;
+		else process.env.PI_SUBAGENT_RPC_CLI = previousRpc;
+	}
 });

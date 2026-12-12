@@ -50,6 +50,8 @@ export interface LiveInput {
 	skipAcceptance?: boolean;
 	output?: "json";
 	outputSchema?: string;
+	/** 停止 live 会话时的额外清理（例如 worktree 收尾）。 */
+	onStop?: () => Promise<void>;
 }
 
 interface LiveSession {
@@ -326,6 +328,15 @@ export async function stopLiveSession(jobId: string): Promise<void> {
 		// ignore
 	}
 	cleanup(session);
+	try {
+		await inputOnStop(session);
+	} catch {
+		// worktree 收尾失败不能阻止客户端停止；调用方会保留可诊断状态。
+	}
+}
+
+async function inputOnStop(session: LiveSession): Promise<void> {
+	await session.input.onStop?.();
 }
 
 export async function stopAllLiveSessions(): Promise<void> {
