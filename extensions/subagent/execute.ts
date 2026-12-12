@@ -27,7 +27,7 @@ import { checkModel } from "./model-check.js";
 import { renderChainTask, validateChainSteps } from "./chain.js";
 import { asAgentScope, asThinkingLevel, type SubagentParamsType } from "./params.js";
 import { runSingleAgent } from "./runner.js";
-import type { AcceptanceExec } from "./acceptance.js";
+import { DEFAULT_ACCEPTANCE_TIMEOUT_MS, resolveAcceptanceTimeout, type AcceptanceExec } from "./acceptance.js";
 import { isFailedResult, type OnUpdateCallback, type RecordUsage, type SingleResult, type SubagentDetails } from "./types.js";
 import { aggregateUsage, createUsageStats } from "./usage.js";
 import { getFinalOutput } from "./message-output.js";
@@ -547,18 +547,12 @@ export async function executeSubagent(
 						isError: true,
 					};
 				}
-				if (
-					params.worktree ||
-					liveAgent.worktree ||
-					liveAgent.verify ||
-					liveAgent.output ||
-					inferWrites(liveAgent)
-				) {
+				if (params.worktree || liveAgent.worktree) {
 					return {
 						content: [
 							{
 								type: "text",
-								text: "live 目前仅支持只读、无 worktree、无 verify、无 JSON 输出契约的 agent；其余任务请使用普通 background 队列。",
+								text: "live 暂不支持 worktree；请去掉 worktree，或使用普通 background。",
 							},
 						],
 						details: makeDetails("single")([]),
@@ -596,6 +590,13 @@ export async function executeSubagent(
 							codemode: params.codemode,
 							timeoutMs: resolveTimeout(selectedAgent),
 							session: { id: job.sessionId, dir: job.sessionDir },
+							writes: inferWrites(liveAgent),
+							verify: liveAgent.verify,
+							verifyTimeoutMs: resolveAcceptanceTimeout(liveAgent, DEFAULT_ACCEPTANCE_TIMEOUT_MS),
+							exec: execAcceptance,
+							skipAcceptance,
+							output: liveAgent.output,
+							outputSchema: liveAgent.outputSchema,
 						},
 						callbacks,
 					);
