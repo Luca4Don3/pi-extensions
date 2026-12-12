@@ -335,9 +335,20 @@ export async function executeSubagent(
 				if (!answer || answer.type !== "bool") {
 					return `agent ${agentName} 的 inputClassifier 返回了非 bool 结果。`;
 				}
+				if (result.usage) {
+					spent.costUsd += result.usage.cost?.total ?? 0;
+					spent.tokens +=
+						result.usage.totalTokens ??
+						(result.usage.input ?? 0) +
+							(result.usage.output ?? 0) +
+							(result.usage.cacheRead ?? 0) +
+							(result.usage.cacheWrite ?? 0);
+				}
 				if (answer.probability >= (config.threshold ?? 0.5)) {
 					return `agent ${agentName} 的任务被分类器 tripwire 拒绝（probability ${answer.probability.toFixed(3)}）。`;
 				}
+				const budgetReason = budgetExceeded(budget, spent);
+				if (budgetReason) return `分类器 tripwire 已消耗预算：${budgetReason}`;
 				return undefined;
 			};
 			for (const item of inputChecks) {
