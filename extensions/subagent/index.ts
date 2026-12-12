@@ -16,11 +16,12 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { cleanupArtifacts } from "./artifact.js";
 import { registerAuditCommand, registerDoctorCommand, registerJobsCommand } from "./commands.js";
 import { executeSubagent } from "./execute.js";
-import { BackgroundJobsParams, SubagentParams } from "./params.js";
+import { BackgroundJobsParams, SubagentInboxParams, SubagentMessageParams, SubagentParams } from "./params.js";
 import { renderCall, renderResult } from "./render.js";
 import { executeBackgroundJobs } from "./background-tool.js";
 import { cancelAllBackgroundJobs } from "./background.js";
 import { stopAllLiveSessions } from "./live-runner.js";
+import { appendMailboxMessage, MAILBOX_JOB_ID_ENV, readMailboxMessages } from "./mailbox.js";
 
 export {
 	ALLOWED_AGENTS_ENV,
@@ -102,6 +103,44 @@ export default function (pi: ExtensionAPI) {
 				details: { action: params.action, jobId: params.jobId },
 				isError: result.isError,
 			};
+		},
+	});
+
+	pi.registerTool({
+		name: "subagent-message",
+		label: "Message Parent",
+		description: "Send a message from this subagent to its parent job mailbox (or another agent).",
+		parameters: SubagentMessageParams,
+		execute: async (_toolCallId, params) => {
+			const jobId = process.env[MAILBOX_JOB_ID_ENV]?.trim();
+			if (!jobId) throw new Error("subagent-message 只能在后台 job 子进程中使用。");
+			const message = appendMailboxMessage(jobId, {
+				from: jobId,
+				to: params.to?.trim() || undefined,
+				text: params.text,
+			});
+			return {
+				content: [{ type: "text" as const, text: `消息已发送（${message.id}）。` }],
+				details: { jobId, messageId: message.id },
+			};
+		},
+	});
+
+	pi.registerTool({
+		name: "subagent-inbox",
+		label: "Subagent Inbox",
+		description: "Read mailbox messages sent to this subagent by its parent or other agents.",
+		parameters: SubagentInboxParams,
+		execute: async (_toolCallId, params) => {
+			const jobId = process.env[MAILBOX_JOB_ID_ENV]?.trim();
+			if (!jobId) throw new Error("subagent-inbox 只能在后台 job 子进程中使用。");
+			const messages = readMailboxMessages(jobId)
+				.filter((message) => message.from !== jobId && message.ts > (params.afterTs ?? 0))
+				.slice(-20);
+			const text = messages.length === 0
+				? "没有新消息。"
+				: messages.map((message) => `- ${message.from}${message.to ? ` → ${message.to}` : ""}: ${message.text}`).join("\n");
+			return { content: [{ type: "text" as const, text }], details: { jobId, count: messages.length } };
 		},
 	});
 

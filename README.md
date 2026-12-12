@@ -228,7 +228,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | 工具与权限 | `tools`、`disallowedTools`、`codemode` 显式启用、`writes`、`allowed_subagents`、嵌套深度、项目 agent 确认 |
 | 可靠性 | 超时、整链时限、`maxTurns`、空回答判失败、`failureKind`、输入护栏、HITL 审批、输出上限、JSON / `outputSchema`、`verify` 验收 |
 | 隔离 | 同仓库写锁 + 跨进程锁、opt-in worktree、`unsetEnv`、路径与 symlink 防护 |
-| 观测与运维 | audit、artifact、`/subagent-doctor`、`/subagent-audit`、`subagent-jobs`、`/subagent-jobs` 任务树、mailbox、进度节流 |
+| 观测与运维 | audit、artifact、`/subagent-doctor`、`/subagent-audit`、`subagent-jobs`、`/subagent-jobs` 任务树、双向 mailbox、进度节流 |
 | 成本 | `PI_SUBAGENT_MAX_COST_USD`、`PI_SUBAGENT_MAX_TOKENS` |
 
 三种前台模式：
@@ -286,11 +286,12 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 | 参数 | 说明 |
 | --- | --- |
-| `action` | `list` / `tree` / `status` / `wait` / `cancel` / `interrupt` / `send` / `message` |
+| `action` | `list` / `tree` / `status` / `wait` / `cancel` / `interrupt` / `send` / `message` / `inbox` / `wait_agent` |
 | `jobId` | `status` / `wait` / `cancel` / `interrupt` / `send` 必填 |
 | `task` | `send` 必填；当前 run 完成后继续执行 |
 | `text` | `message` 必填；写入目标 job 的 mailbox |
-| `fromJobId` | `message` 可选；记录消息来源 |
+| `fromJobId` | `message` / `wait_agent` 可选；记录或筛选消息来源 |
+| `afterTs` | `inbox` / `wait_agent` 可选；只返回此时间戳之后的消息 |
 | `timeoutMs` | `wait` 超时，默认 5 分钟，100 ms–10 分钟 |
 
 `model` 接受 `provider/id`，可带 `:thinking` 后缀，用于覆盖本次调用的模型；`thinking` 按任务指定思考等级，优先于模型后缀。两者都可以放在 single 顶层、`tasks[]` 或 `chain[]` 的每一项里。省略时继承主会话模型，思考等级按角色取保守默认（侦查 `low`，其他 `medium`），且任何取值都不得超过主会话当前等级；越界会在启动子进程前显式失败，不会等到链式执行中途才报错。
@@ -427,7 +428,7 @@ agent frontmatter 字段见下一节。
 | --- | --- | --- |
 | `scout` | `read, grep, find, ls, bash` | 只读侦查，定位代码与调用链 |
 | `planner` | `read, grep, find, ls` | 只读规划，输出可执行步骤 |
-| `worker` | `read, grep, find, ls, bash, edit, write, subagent` | 实现修改；可派生 `scout` / `reviewer` |
+| `worker` | `read, grep, find, ls, bash, edit, write, subagent, subagent-message, subagent-inbox` | 实现修改；可派生 `scout` / `reviewer`；可向父代理回传消息 |
 | `reviewer` | `read, grep, find, ls, bash` | 只读审查，可跑测试/查看 diff |
 | `oracle` | `read, grep, find, ls, bash` | 行动前第二意见，只读 |
 | `researcher` | `web_search, web_fetch, read, grep, find, ls, bash` | 外部资料检索；需要宿主提供 web 工具 |
@@ -487,7 +488,8 @@ agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文�
 - job 元数据与子 session 落盘到 `PI_SUBAGENT_JOB_DIR`（默认系统临时目录下的 `pi-subagent-jobs`）
 - 父进程重启后，运行中的旧 job 会标记为 `interrupted`，可通过 `taskId` 续聊；不会接管旧进程
 - 同一个子会话同时只允许一个运行中的 job；嵌套后台 job 会记录 `parentJobId`；`tree` 可查看父子层级
-- `message` 提供轻量 mailbox/team 消息记录；目标运行中时同时排队或 steer，已结束时仅保留记录
+- `message` 写入双向 mailbox；子代理可用 `subagent-message` 回传，用 `subagent-inbox` 读取父/团队消息
+- `inbox` 查看目标 job 的消息；`wait_agent` 等待指定来源的新消息
 - 子进程通过 `PI_SUBAGENT_JOB_ID` 传递当前 job 身份，只用于层级记录，不参与权限判断
 - `subagent-jobs` 支持 `interrupt`，等价于取消运行中的 job
 - 已完成 job 默认保留 7 天，可用 `PI_SUBAGENT_JOB_MAX_AGE_DAYS` 调整；超期会清理 job 文件和对应 session（被其他 job 共享的 session 会保留）
@@ -551,7 +553,7 @@ denyTaskPatterns: ["production", "rm -rf"]
 | 来源 | 已采用 | 尚未采用 / 下一步 |
 | --- | --- | --- |
 | [OpenCode](https://opencode.ai/docs/agents/) | 后台子代理、`sessionID` 语义、`taskId` 续聊、完成通知、排队/live steer、写锁/verify | 父/子会话实时合流 |
-| [Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents) | `forkTurns` 上下文边界、并发池、嵌套深度、`allowed_subagents`、parentJobId 树、轻量 mailbox | 完整线程树、`send_message` / `wait_agent` / `interrupt_agent` 协议、可读 agent 路径与昵称 |
+| [Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents) | `forkTurns` 上下文边界、并发池、嵌套深度、`allowed_subagents`、parentJobId 树、双向 mailbox、`wait_agent`/interrupt | 完整线程树、可读 agent 路径与昵称、跨父进程持久消息总线 |
 | [Claude Code](https://code.claude.com/docs/en/sub-agents) | markdown agent 定义、独立上下文、per-agent 工具/模型、fork 全量上下文、`disallowedTools`、git 状态快照 | agent teams / SendMessage、sibling roster、`SubagentHandback`、named skills 预加载 |
 | [Roo Code Boomerang](https://roocodeinc.github.io/Roo-Code/features/boomerang-tasks/) | 隔离 subtask、按角色委派、只回摘要、并行调查 | 任务栈/层级 UI、显式完成信号、逐 subtask 审批、orchestrator-only 无工具边界 |
 | [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/handoffs/) | 持久 session、`taskId` 恢复、`outputSchema`、HITL 审批 | input guardrails / 分类器 tripwire、handoff input filter、`RunState` 状态机 |
