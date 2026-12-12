@@ -40,6 +40,8 @@ export interface BackgroundJob {
 	failureKind?: string;
 	stopReason?: string;
 	artifactPath?: string;
+	/** 运行中追加的任务，当前 run 完成后自动用同一 session 继续。 */
+	followUps: string[];
 }
 
 interface StoredJob {
@@ -58,10 +60,12 @@ interface StoredJob {
 	failureKind?: string;
 	stopReason?: string;
 	artifactPath?: string;
+	followUps?: string[];
 }
 
 const jobs = new Map<string, BackgroundJob>();
 const MAX_RETAINED_JOBS = 50;
+const MAX_FOLLOW_UPS = 20;
 let loaded = false;
 
 export function backgroundJobRoot(env: NodeJS.ProcessEnv = process.env): string {
@@ -117,6 +121,7 @@ function toStored(job: BackgroundJob): StoredJob {
 		failureKind: job.failureKind,
 		stopReason: job.stopReason,
 		artifactPath: job.artifactPath,
+		followUps: job.followUps,
 	};
 }
 
@@ -152,6 +157,7 @@ function fromStored(stored: StoredJob): BackgroundJob | undefined {
 		failureKind: stored.failureKind,
 		stopReason: stored.stopReason,
 		artifactPath: stored.artifactPath,
+		followUps: Array.isArray(stored.followUps) ? stored.followUps : [],
 	};
 }
 
@@ -239,6 +245,7 @@ export function createBackgroundJob(
 		startedAt: Date.now(),
 		status: "running",
 		controller: new AbortController(),
+		followUps: [],
 	};
 	jobs.set(id, job);
 	persist(job);
@@ -285,6 +292,22 @@ export function completeBackgroundJob(job: BackgroundJob, result: SingleResult):
 export function failBackgroundJob(job: BackgroundJob, error: unknown): void {
 	job.error = error instanceof Error ? error.message : String(error);
 	finishPersisted(job, job.controller.signal.aborted ? "cancelled" : "failed");
+}
+
+export function queueBackgroundTask(id: string, task: string): "queued" | "not-running" | "full" {
+	ensureLoaded();
+	const job = jobs.get(id);
+	if (!job || job.status !== "running") return "not-running";
+	if (job.followUps.length >= MAX_FOLLOW_UPS) return "full";
+	job.followUps.push(task);
+	persist(job);
+	return "queued";
+}
+
+export function takeQueuedTask(job: BackgroundJob): string | undefined {
+	const task = job.followUps.shift();
+	if (task !== undefined) persist(job);
+	return task;
 }
 
 export function cancelBackgroundJob(id: string): boolean {
