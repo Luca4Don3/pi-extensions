@@ -215,3 +215,29 @@ test("嵌套后台 job 记录 parentJobId", async () => {
 		else process.env.PI_SUBAGENT_JOB_ID = previous;
 	}
 });
+
+test("send 将任务排队，当前 job 完成后自动续聊", async () => {
+	const script = `let input="";process.stdin.on("data",d=>input+=d);process.stdin.on("end",()=>{setTimeout(()=>{console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:"OUT:"+input.slice(-12)}],usage:{input:1},stopReason:"stop"}}));},150);});`;
+	const restore = withScript(script);
+	try {
+		const started = await invoke({ background: true, task: "first" });
+		const firstId = /bg-[a-z0-9]+/.exec(started.content[0].text)?.[0];
+		assert.ok(firstId);
+		const queued = await jobs({ action: "send", jobId: firstId, task: "follow-up" });
+		assert.match(queued.content[0].text, /已排队/);
+		await jobs({ action: "wait", jobId: firstId, timeoutMs: 5000 });
+		let secondId;
+		for (let i = 0; i < 20 && !secondId; i++) {
+			const list = await jobs({ action: "list" });
+			const ids = [...list.content[0].text.matchAll(/bg-[a-z0-9]+/g)].map((match) => match[0]);
+			secondId = ids.find((id) => id !== firstId);
+			if (!secondId) await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		assert.ok(secondId, "应自动启动排队任务");
+		const second = await jobs({ action: "wait", jobId: secondId, timeoutMs: 5000 });
+		assert.match(second.content[0].text, /follow-up/);
+		assert.match(second.content[0].text, /parent=/);
+	} finally {
+		restore();
+	}
+});

@@ -291,8 +291,9 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 | 参数 | 说明 |
 | --- | --- |
-| `action` | `list` / `status` / `wait` / `cancel` / `interrupt` |
-| `jobId` | `status` / `wait` / `cancel` 必填 |
+| `action` | `list` / `status` / `wait` / `cancel` / `interrupt` / `send` |
+| `jobId` | `status` / `wait` / `cancel` / `interrupt` / `send` 必填 |
+| `task` | `send` 必填；当前 run 完成后继续执行 |
 | `timeoutMs` | `wait` 超时，默认 5 分钟，100 ms–10 分钟 |
 
 `model` 接受 `provider/id`，可带 `:thinking` 后缀，用于覆盖本次调用的模型；`thinking` 按任务指定思考等级，优先于模型后缀。两者都可以放在 single 顶层、`tasks[]` 或 `chain[]` 的每一项里。省略时继承主会话模型，思考等级按角色取保守默认（侦查 `low`，其他 `medium`），且任何取值都不得超过主会话当前等级；越界会在启动子进程前显式失败，不会等到链式执行中途才报错。
@@ -470,7 +471,10 @@ agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文�
 { "action": "status", "jobId": "bg-..." }
 { "action": "wait", "jobId": "bg-...", "timeoutMs": 300000 }
 { "action": "cancel", "jobId": "bg-..." }
+{ "action": "send", "jobId": "bg-...", "task": "继续检查这个方向" }
 ```
+
+`send` 会把任务排队到当前运行中的 job；当前 run 完成后自动用同一个子会话继续执行，并发送新的完成通知。这是**排队续聊**，不是向已经运行的子进程实时注入消息。
 
 完成时会发送一条 `subagent-background` 通知；空闲时可用 `triggerTurn` 拉起一轮响应。
 
@@ -543,7 +547,7 @@ denyTaskPatterns: ["production", "rm -rf"]
 
 | 来源 | 已采用 | 尚未采用 / 下一步 |
 | --- | --- | --- |
-| [OpenCode](https://opencode.ai/docs/agents/) | 后台子代理、`sessionID` 语义、`taskId` 续聊、完成通知 | 运行中子任务追加消息；父 Agent 与运行中子会话合流 |
+| [OpenCode](https://opencode.ai/docs/agents/) | 后台子代理、`sessionID` 语义、`taskId` 续聊、完成通知、排队续聊 | 向正在运行的子进程实时注入消息；父/子会话实时合流 |
 | [Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents) | `forkTurns` 上下文边界、并发池、嵌套深度、`allowed_subagents` | 完整线程树、`send_message` / `interrupt_agent` / 邮箱、可读 agent 路径与昵称 |
 | [Claude Code](https://code.claude.com/docs/en/sub-agents) | markdown agent 定义、独立上下文、per-agent 工具/模型、fork 全量上下文、`disallowedTools`、git 状态快照 | agent teams / SendMessage、sibling roster、`SubagentHandback`、named skills 预加载 |
 | [Roo Code Boomerang](https://roocodeinc.github.io/Roo-Code/features/boomerang-tasks/) | 隔离 subtask、按角色委派、只回摘要、并行调查 | 任务栈/层级 UI、显式完成信号、逐 subtask 审批、orchestrator-only 无工具边界 |
@@ -555,7 +559,7 @@ denyTaskPatterns: ["production", "rm -rf"]
 
 进一步可学习的方向：
 
-1. **运行中任务控制**：追加指令、单任务中断、状态流；这是 OpenCode/Codex 目前最明显的差距。
+1. **运行中任务控制**：已支持 `interrupt` 与排队 `send`；实时消息注入/状态流仍是下一步。
 2. **任务层级与完成契约**：`parentJobId`、任务栈、显式 `handback`/完成信号，让父 Agent 能稳定恢复和导航。
 3. **输入护栏**：在 spawn 前做输入校验/tripwire，而不是只校验输出；OpenAI Agents SDK 的 guardrail 模型值得借鉴。
 4. **更细的工具策略**：named skills 预加载、agent teams 的工具继承与通信。

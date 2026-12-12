@@ -40,6 +40,7 @@ import {
 	failBackgroundJob,
 	getBackgroundJob,
 	isBackgroundSessionRunning,
+	takeQueuedTask,
 } from "./background.js";
 import { notifyBackgroundJob } from "./background-tool.js";
 
@@ -420,6 +421,65 @@ export async function executeSubagent(
 						};
 				}
 			}
+			const launchBackground = (
+				agentName: string,
+				task: string,
+				options: { cwd?: string; session?: { id: string; dir: string }; parentJobId?: string } = {},
+			) => {
+				const job = createBackgroundJob(agentName, task, {
+					cwd: options.cwd ?? ctx.cwd,
+					...(options.session ? { sessionId: options.session.id, sessionDir: options.session.dir } : {}),
+					...(options.parentJobId ? { parentJobId: options.parentJobId } : {}),
+				});
+				const controls = {
+					recordUsage,
+					timeoutMs: resolveTimeout(agentName),
+					sessionId,
+					exec: execAcceptance,
+					skipAcceptance,
+					worktree: params.worktree,
+					maxTurns: resolveMaxTurns(agentName),
+					codemode: params.codemode,
+					parentContext: getForkContext(agentName, params.forkTurns),
+					session: { id: job.sessionId, dir: job.sessionDir },
+					jobId: job.id,
+				};
+				job.promise = runSingleAgent(
+					ctx.cwd,
+					agents,
+					agentName,
+					task,
+					options.cwd ?? ctx.cwd,
+					undefined,
+					job.controller.signal,
+					undefined,
+					makeDetails("single"),
+					modelConfigs[0],
+					getAgentOutputLimit(agentName),
+					controls,
+				)
+					.then((result) => {
+						addUsage(spent, result.usage);
+						completeBackgroundJob(job, result);
+						notifyBackgroundJob(pi, job);
+						if (job.status === "completed") {
+							const next = takeQueuedTask(job);
+							if (next) {
+								launchBackground(agentName, next, {
+									cwd: job.cwd,
+									session: { id: job.sessionId, dir: job.sessionDir },
+									parentJobId: job.id,
+								});
+							}
+						}
+					})
+					.catch((error) => {
+						failBackgroundJob(job, error);
+						notifyBackgroundJob(pi, job);
+					});
+				return job;
+			};
+
 			if (params.background) {
 				if (hasTasks || hasChain) {
 					return {
@@ -435,46 +495,10 @@ export async function executeSubagent(
 						isError: true,
 					};
 				}
-				const job = createBackgroundJob(selectedAgent, params.task, {
+				const job = launchBackground(selectedAgent, params.task, {
 					cwd: params.cwd ?? resumeCwd ?? ctx.cwd,
-					...(resumeSession ? { sessionId: resumeSession.id, sessionDir: resumeSession.dir } : {}),
+					session: resumeSession,
 				});
-				const backgroundControls = {
-					recordUsage,
-					timeoutMs: resolveTimeout(selectedAgent),
-					sessionId,
-					exec: execAcceptance,
-					skipAcceptance,
-					worktree: params.worktree,
-					maxTurns: resolveMaxTurns(selectedAgent),
-					codemode: params.codemode,
-					parentContext: getForkContext(selectedAgent, params.forkTurns),
-					session: { id: job.sessionId, dir: job.sessionDir },
-					jobId: job.id,
-				};
-				job.promise = runSingleAgent(
-					ctx.cwd,
-					agents,
-					selectedAgent,
-					params.task,
-					params.cwd ?? resumeCwd,
-					undefined,
-					job.controller.signal,
-					undefined,
-					makeDetails("single"),
-					modelConfigs[0],
-					getAgentOutputLimit(selectedAgent),
-					backgroundControls,
-				)
-					.then((result) => {
-						addUsage(spent, result.usage);
-						completeBackgroundJob(job, result);
-						notifyBackgroundJob(pi, job);
-					})
-					.catch((error) => {
-						failBackgroundJob(job, error);
-						notifyBackgroundJob(pi, job);
-					});
 				return {
 					content: [
 						{

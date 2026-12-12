@@ -3,6 +3,7 @@ import {
 	cancelBackgroundJob,
 	getBackgroundJob,
 	listBackgroundJobs,
+	queueBackgroundTask,
 	type BackgroundJob,
 } from "./background.js";
 import { compactText, withArtifactNote } from "./format.js";
@@ -22,7 +23,7 @@ function statusLabel(job: BackgroundJob): string {
 function formatJob(job: BackgroundJob, includeOutput = false): string {
 	const elapsed = ((job.finishedAt ?? Date.now()) - job.startedAt) / 1000;
 	const lines = [
-		`- ${job.id} · ${job.agent} · ${statusLabel(job)} · ${elapsed.toFixed(1)}s${job.parentJobId ? ` · parent=${job.parentJobId}` : ""}`,
+		`- ${job.id} · ${job.agent} · ${statusLabel(job)} · ${elapsed.toFixed(1)}s${job.parentJobId ? ` · parent=${job.parentJobId}` : ""}${job.followUps.length ? ` · queued=${job.followUps.length}` : ""}`,
 		`  task: ${job.task.replace(/\s+/g, " ").trim().slice(0, 160)}`,
 	];
 	if (!includeOutput) return lines.join("\n");
@@ -81,6 +82,18 @@ export async function executeBackgroundJobs(
 				: `${job.id} 当前不是运行中状态（${job.status}）。`,
 			isError: !cancelled,
 		};
+	}
+	if (params.action === "send") {
+		if (!params.task?.trim()) return { text: "send 需要提供 task。", isError: true };
+		const queued = queueBackgroundTask(job.id, params.task.trim());
+		if (queued === "queued") {
+			return {
+				text: `已排队到 ${job.id}；当前任务完成后会用同一个子会话继续执行，并发送通知。`,
+				isError: false,
+			};
+		}
+		if (queued === "full") return { text: `${job.id} 的排队任务已达上限。`, isError: true };
+		return { text: `${job.id} 当前不是运行中状态；请用 subagent taskId 续聊。`, isError: true };
 	}
 	const timeoutMs = params.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
 	await waitForJob(job, timeoutMs);
