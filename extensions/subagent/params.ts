@@ -181,13 +181,25 @@ export const SubagentParams = Type.Object({
 export type SubagentParamsType = Static<typeof SubagentParams>;
 
 export const BackgroundJobsParams = Type.Object({
-	action: StringEnum(["list", "tree", "status", "wait", "cancel", "interrupt", "send", "message"] as const, {
+	action: StringEnum([
+		"list",
+		"tree",
+		"status",
+		"wait",
+		"cancel",
+		"interrupt",
+		"send",
+		"message",
+		"inbox",
+		"wait_agent",
+	] as const, {
 		description: "list: 列出任务；status: 查看一个任务；wait: 等待完成；cancel: 请求取消。",
 	}),
 	jobId: Type.Optional(Type.String({ minLength: 1, description: "后台任务 ID（status/wait/cancel/send 必填）" })),
 	task: Type.Optional(Type.String({ minLength: 1, description: "send 时要排队到当前运行任务之后的任务" })),
 	text: Type.Optional(Type.String({ minLength: 1, description: "message 时要发送给目标 job 的文本" })),
-	fromJobId: Type.Optional(Type.String({ minLength: 1, description: "message 的来源 job ID（可选）" })),
+	fromJobId: Type.Optional(Type.String({ minLength: 1, description: "message/wait_agent 的来源 job ID（可选）" })),
+	afterTs: Type.Optional(Type.Number({ description: "inbox 只返回此时间戳之后的消息" })),
 	timeoutMs: Type.Optional(
 		Type.Number({
 			minimum: 100,
@@ -198,3 +210,12 @@ export const BackgroundJobsParams = Type.Object({
 });
 
 export type BackgroundJobsParamsType = Static<typeof BackgroundJobsParams>;
+
+export const SubagentMessageParams = Type.Object({
+	text: Type.String({ minLength: 1, description: "要发送给父代理/团队的消息" }),
+	to: Type.Optional(Type.String({ minLength: 1, description: "可选目标 job 或 agent；不填表示父代理" })),
+});
+
+export const SubagentInboxParams = Type.Object({
+	afterTs: Type.Optional(Type.Number({ description: "只返回此时间戳之后的消息" })),
+});

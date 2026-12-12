@@ -1,7 +1,7 @@
 ---
 name: worker
 description: 内置实现专家 - 最小必要修改，可在需要时派生只读侦察/审查
-tools: read, grep, find, ls, bash, edit, write, subagent
+tools: read, grep, find, ls, bash, edit, write, subagent, subagent-message, subagent-inbox
 allowed_subagents: scout, reviewer
 codemode: true
 tags: implement, write, delegate

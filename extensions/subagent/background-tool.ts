@@ -11,6 +11,7 @@ import { compactText, withArtifactNote } from "./format.js";
 import { getFinalOutput } from "./message-output.js";
 import type { BackgroundJobsParamsType } from "./params.js";
 import { sendLiveTask, stopLiveSession } from "./live-runner.js";
+import { appendMailboxMessage, readMailboxMessages, waitForMailboxMessage } from "./mailbox.js";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 300_000;
 
@@ -38,10 +39,12 @@ function formatJob(job: BackgroundJob, includeOutput = false): string {
 	const failureKind = job.result?.failureKind ?? job.failureKind;
 	if (failureKind) lines.push("", `failureKind: ${failureKind}`);
 	if (!job.result && job.artifactPath) lines.push("", `artifact: ${job.artifactPath}`);
-	if (job.mailbox.length > 0) {
-		lines.push("", `mailbox (${job.mailbox.length}):`);
-		for (const message of job.mailbox.slice(-5)) {
-			lines.push(`- ${message.from ?? "parent"}: ${message.text.replace(/\s+/g, " ").slice(0, 160)}`);
+	const mailbox = readMailboxMessages(job.id);
+	const mailboxMessages = mailbox.length > 0 ? mailbox : job.mailbox.map((message) => ({ ...message, id: "", from: message.from ?? "parent" }));
+	if (mailboxMessages.length > 0) {
+		lines.push("", `mailbox (${mailboxMessages.length}):`);
+		for (const message of mailboxMessages.slice(-5)) {
+			lines.push(`- ${message.from}: ${message.text.replace(/\s+/g, " ").slice(0, 160)}`);
 		}
 	}
 	return lines.join("\n");
@@ -106,6 +109,29 @@ export async function executeBackgroundJobs(
 		const jobs = listBackgroundJobs();
 		return { text: `后台任务树（${jobs.length}）：\n${formatJobTree(jobs)}`, isError: false };
 	}
+	if (params.action === "inbox") {
+		const job = requireJob(params.jobId);
+		if (typeof job === "string") return { text: job, isError: true };
+		const messages = readMailboxMessages(job.id).filter((message) => message.ts > (params.afterTs ?? 0));
+		return {
+			text: messages.length === 0
+				? `${job.id} 没有 mailbox 消息。`
+				: `${job.id} mailbox：\n${messages.map((message) => `- ${message.from}: ${message.text}`).join("\n")}`,
+			isError: false,
+		};
+	}
+	if (params.action === "wait_agent") {
+		const job = requireJob(params.jobId);
+		if (typeof job === "string") return { text: job, isError: true };
+		const message = await waitForMailboxMessage(job.id, {
+			timeoutMs: params.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS,
+			from: params.fromJobId,
+			afterTs: params.afterTs ?? Date.now(),
+		});
+		return message
+			? { text: `收到 ${message.from} 的消息：${message.text}`, isError: false }
+			: { text: `等待 ${job.id} 的 mailbox 消息超时。`, isError: true };
+	}
 	const job = requireJob(params.jobId);
 	if (typeof job === "string") return { text: job, isError: true };
 	if (params.action === "status") {
@@ -125,6 +151,11 @@ export async function executeBackgroundJobs(
 		if (!params.text?.trim()) return { text: "message 需要提供 text。", isError: true };
 		const added = addMailboxMessage(job.id, params.text.trim(), params.fromJobId);
 		if (!added) return { text: `未找到后台任务：${job.id}`, isError: true };
+		appendMailboxMessage(job.id, {
+			from: params.fromJobId?.trim() || "parent",
+			to: job.id,
+			text: params.text.trim(),
+		});
 		if (job.live) {
 			const live = sendLiveTask(job.id, params.text.trim());
 			if (live !== "not-live") {

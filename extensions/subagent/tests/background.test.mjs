@@ -262,3 +262,27 @@ test("tree 展示父子层级，message 写入 mailbox", async () => {
 	await jobs({ action: "cancel", jobId: parent.id });
 	await jobs({ action: "cancel", jobId: child.id });
 });
+
+test("子代理可通过 mailbox 工具回传消息，父代理可 inbox/wait_agent", async () => {
+	const job = backgroundModule.createBackgroundJob("bg", "mailbox task");
+	const messageTool = tools.find((tool) => tool.name === "subagent-message");
+	const inboxTool = tools.find((tool) => tool.name === "subagent-inbox");
+	assert.ok(messageTool && inboxTool);
+	const previous = process.env.PI_SUBAGENT_JOB_ID;
+	process.env.PI_SUBAGENT_JOB_ID = job.id;
+	try {
+		const sent = await messageTool.execute("id", { text: "child report" }, undefined, undefined, ctx);
+		assert.match(sent.content[0].text, /消息已发送/);
+		const inbox = await jobs({ action: "inbox", jobId: job.id });
+		assert.match(inbox.content[0].text, /child report/);
+		const parentSent = await jobs({ action: "message", jobId: job.id, text: "parent note" });
+		assert.match(parentSent.content[0].text, /mailbox/);
+		const childInbox = await inboxTool.execute("id", {}, undefined, undefined, ctx);
+		assert.match(childInbox.content[0].text, /parent note/);
+		const waited = await jobs({ action: "wait_agent", jobId: job.id, fromJobId: job.id, afterTs: 0, timeoutMs: 500 });
+		assert.match(waited.content[0].text, /child report/);
+	} finally {
+		if (previous === undefined) delete process.env.PI_SUBAGENT_JOB_ID;
+		else process.env.PI_SUBAGENT_JOB_ID = previous;
+	}
+});
