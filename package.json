@@ -1,7 +1,7 @@
 {
   "name": "@luca4don3/pi-extensions",
-  "version": "0.39.0",
-  "description": "A collection of independently installable Pi extensions: subagent, chinese-prompt, opencode-fallback, and net-doctor.",
+  "version": "0.40.0",
+  "description": "A collection of independently installable Pi extensions: subagent, chinese-prompt, and net-doctor.",
   "type": "module",
   "keywords": [
     "pi-package",

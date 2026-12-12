@@ -8,7 +8,6 @@ type HostDispatcher = (input: unknown) => object | undefined;
 
 interface FetchPolicy {
 	hostDispatcher?: HostDispatcher;
-	opencodeFetch?: (base: FetchLike, hostDispatcher: HostDispatcher) => FetchLike;
 }
 
 interface FetchState {
@@ -18,7 +17,7 @@ interface FetchState {
 	policies: Set<FetchPolicy>;
 }
 
-// Both standalone packages ship this file. The versioned symbol is their runtime contract.
+// 同一宿主可能同时加载多个独立包。用版本化全局符号共享注册表，避免各自包装 fetch。
 const FETCH_POLICIES = Symbol.for("@luca4don3/pi-extensions/fetch-policies/v1");
 const noHostDispatcher: HostDispatcher = () => undefined;
 
@@ -35,12 +34,10 @@ export function createHostRoutedFetch(base: FetchLike, hostDispatcher: HostDispa
 
 function refresh(state: FetchState): void {
 	let hostDispatcher = noHostDispatcher;
-	let opencodeFetch: FetchPolicy["opencodeFetch"];
 	for (const policy of state.policies) {
 		hostDispatcher = policy.hostDispatcher ?? hostDispatcher;
-		opencodeFetch = policy.opencodeFetch ?? opencodeFetch;
 	}
-	state.fetch = opencodeFetch?.(state.base, hostDispatcher) ?? createHostRoutedFetch(state.base, hostDispatcher);
+	state.fetch = createHostRoutedFetch(state.base, hostDispatcher);
 }
 
 export function registerFetchPolicy(policy: FetchPolicy): () => void {

@@ -1,6 +1,6 @@
 import type { DispatcherLike, UndiciLike } from "./transport.ts";
 
-/** 默认代理端口，与 opencode-fallback 保持一致，便于用户只配置一处。 */
+/** 默认代理端口，指向本机常见的 HTTP 代理端口；可用 PI_NET_DOCTOR_PROXY 覆盖。 */
 export const DEFAULT_PROXY_URL = "http://127.0.0.1:7897";
 
 /**

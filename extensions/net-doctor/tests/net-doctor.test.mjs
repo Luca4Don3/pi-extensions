@@ -41,7 +41,7 @@ test('注册表精确匹配，不做子域通配', () => {
 test('只有非 passthrough 的路由才会被注入 dispatcher', () => {
 	assert.equal(isActiveRoute(matchRoute('amr-link.open-design.ai')), true);
 	assert.equal(isActiveRoute(matchRoute('opencode.ai')), false);
-	// opencode 由另一个扩展接管，这里不能重复干预
+	// opencode 的模型请求交给专门的代理工具，这里不重复干预
 	assert.equal(matchRoute('opencode.ai')?.mode, 'passthrough');
 });
 

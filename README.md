@@ -12,7 +12,6 @@
 | --- | --- | --- | --- |
 | Subagent | `extensions/subagent/` | `pi install ~/pi-extensions/extensions/subagent` | 独立上下文子 agent：single / parallel / chain、后台任务、可恢复会话、codemode、worktree、审计 |
 | Chinese Prompt | `extensions/chinese-prompt/` | `pi install ~/pi-extensions/extensions/chinese-prompt` | 注入中文强约束 system prompt，推理与输出全程简体中文 |
-| OpenCode Fallback | `extensions/opencode-fallback/` | `pi install ~/pi-extensions/extensions/opencode-fallback` | 受限及未知模型固定代理，其余模型直连优先；模型请求不重放 |
 | Net Doctor | `extensions/net-doctor/` | `pi install ~/pi-extensions/extensions/net-doctor` | 按 host 施加链路策略（直连 IPv4 / 代理），并提供 `/net-doctor` 只读诊断对照表 |
 
 ## 仓库结构
@@ -62,11 +61,6 @@ pi-extensions/
 │   ├── chinese-prompt/
 │   │   ├── index.ts
 │   │   └── package.json
-│   ├── opencode-fallback/
-│   │   ├── index.ts
-│   │   ├── transport.ts          # 同版的独立传输层
-│   │   ├── package.json
-│   │   └── tests/                # 离线测试
 │   ├── net-doctor/
 │   │   ├── index.ts              # 命令入口 + 策略安装
 │   │   ├── hosts.ts              # 厂商链路注册表（数据）
@@ -109,7 +103,7 @@ pi-extensions/
 
 这个仓库是**插件集合**，不是一个「装上就全用」的单一扩展。设计上仓库只是「存放位置 + 分发渠道」，**每个插件目录都是完整的独立包**，按需单独安装。
 
-当前仓库包含 4 个插件，用 git 源整仓安装会加载全部插件，再用 `pi config` 或过滤列表按需启用：
+当前仓库包含 3 个插件，用 git 源整仓安装会加载全部插件，再用 `pi config` 或过滤列表按需启用：
 
 ```bash
 pi install git:github.com/Luca4Don3/pi-extensions
@@ -170,7 +164,7 @@ pi install git:github.com/Luca4Don3/pi-extensions
 }
 ```
 
-写成字符串形式会加载 manifest 声明的**全部**插件（当前为 subagent、chinese-prompt、opencode-fallback、net-doctor），集合会越来越大，建议一律用对象形式。
+写成字符串形式会加载 manifest 声明的**全部**插件（当前为 subagent、chinese-prompt、net-doctor），集合会越来越大，建议一律用对象形式。
 
 ```bash
 pi update git:github.com/Luca4Don3/pi-extensions
@@ -596,53 +590,11 @@ denyTaskPatterns: ["production", "rm -rf"]
 
 ---
 
-# OpenCode Fallback
-
-给发往 `opencode.ai` 的请求做两级路由：
-
-1. **固定代理**：GPT / Grok / Muse / Claude 四类模型**始终走代理**，不尝试直连
-2. **保守回退**：允许直连的模型只发送一次；仅无正文的安全方法（`GET` / `HEAD` / `OPTIONS`）在明确的建连前错误下允许代理回退
-
-## 为什么这四类必须固定走代理
-
-它们在部分地区会被服务端直接拒绝（`403 RegionError`），直连拿不到结果；而混用直连与代理会让出口 IP 漂移，与 opencode 的会话路由相冲（`MissingSessionID`）。所以对它们不做「直连优先」——**要么代理成功，要么明确失败**。
-
-## 模型识别
-
-| 端点 | 处理 |
-| --- | --- |
-| `/v1/responses` | 一律固定代理（该端点下当前只有 GPT / Grok / Muse） |
-| `/v1/messages` | 读取 `model`，仅已识别的 `minimax-*` / `qwen*` 允许直连；其余、缺失及不可解析模型固定代理 |
-| 其它端点 | 直连优先；非安全方法不自动回退 |
-
-正文识别支持字符串、字节数组、二进制大对象（Blob）和请求对象（Request），保留 `init.body` 的覆盖语义。路由解析最多读取 1 MiB，流读取期限为 250 毫秒，且最多读取 16384 个分块；超限、超时、取消或不可克隆的正文在发送前明确失败。失败时尽力取消原正文及读取副本，不无界等待取消。未知正文类型保守走代理，不为模型识别消费其正文。
-
-## 配置
-
-| 环境变量 | 默认 | 说明 |
-| --- | --- | --- |
-| `PI_OPENCODE_PROXY` | `http://127.0.0.1:7897` | 代理地址 |
-
-## 判定规则
-
-| 情况 | 行为 |
-| --- | --- |
-| 非 `opencode.ai` 请求 | 原样透传，不附加 dispatcher |
-| GPT / Grok / Muse / Claude | 直接走代理，**代理失败也不回退直连** |
-| 其他 `opencode.ai` 请求直连成功 | 直接返回 |
-| 无正文的安全方法遇到 `ECONNREFUSED` / `EAI_AGAIN` / `ENETUNREACH` / `ENOTFOUND` / `UND_ERR_CONNECT_TIMEOUT` | 改用代理重试一次 |
-| `POST` / `PUT` / `PATCH` / `DELETE` 等非安全方法 | 任意错误都直接抛出，不重放 |
-| 连接重置、响应头超时、套接字异常、普通超时、未知错误或请求已取消 | 直接抛出，不重试 |
-
-OpenCode Fallback 识别 `opencode.ai` 及其子域。与 Net Doctor 同用时，按[两个扩展的路由优先级](#两个扩展的路由优先级)选择 dispatcher。
-
-代价说明：代理不可用时，上述四类模型会直接失败。这是「出口不漂移」的必然代价。
-
 ---
 
 # Net Doctor
 
-按 host 施加链路策略，并提供只读的链路诊断。它解决的是「同一个域名，直连、强制 IPv4、走代理三条路里哪条对」的问题。
+按 host 施加链路策略，并提供只读的链路诊断。它解决的是「同一个域名，直连、强制 IPv4、走代理三条路里哪条对」的问题。它不解析模型、不代理模型请求：模型出口由专门的代理工具负责。
 
 ## 为什么不是「优选 IP + 改 hosts」
 
@@ -708,26 +660,23 @@ OpenCode Fallback 识别 `opencode.ai` 及其子域。与 Net Doctor 同用时�
 | --- | --- | --- |
 | `PI_NET_DOCTOR_PROXY` | 继承 `HTTPS_PROXY`，否则 `http://127.0.0.1:7897` | 诊断与 `proxy` 策略使用的代理 |
 
-## 两个扩展的路由优先级
+## 热重载与宿主约束
 
-两个扩展启用时共用一个 `fetch` 包装器，按下表从上到下采用第一条匹配规则，加载顺序不影响结果。
+Pi 的 `/reload` 会先移除旧实例的策略并关闭它们的连接池，再安装当前启用的策略。在 Pi 中移除扩展后重载即可生效。
 
-| 优先级 | 匹配条件 | 使用的 dispatcher |
-| --- | --- | --- |
-| 1 | OpenCode Fallback 判定请求必须固定代理，例如 `/responses`，或 `/messages` 中的受限、未知或无法识别的模型 | OpenCode Fallback 的代理（`PI_OPENCODE_PROXY`）。失败直接返回，不切换出口 |
-| 2 | Net Doctor 精确匹配 host，且生效模式为 `direct-v4`、`direct` 或 `proxy` | Net Doctor 模式对应的 dispatcher。代理使用 `PI_NET_DOCTOR_PROXY` 的配置规则。每次请求只发送一次 |
-| 3 | 其余 `opencode.ai` 或其子域的请求，且 OpenCode Fallback 已启用 | OpenCode Fallback 直连。仅无正文的安全方法遇到明确的建连前错误时，用其代理回退一次 |
-| 4 | 其余请求 | Pi 或其他扩展已有的 `fetch` 行为 |
+多个独立包共用同一个 `fetch` 包装器：包装器保留在最外层，各包的策略按加载顺序叠加，加载顺序不影响匹配结果。最后一个策略移除时，如果包装器仍由这些扩展持有，就恢复安装前的 `fetch`；如果后来已有其他包装器接管，则保留它，旧包装器被调用时只负责透传。
 
-Net Doctor 对 `opencode.ai` 的默认值为 `passthrough`。`/net-doctor set opencode.ai direct-v4` 等覆盖只影响规则 2 选中的请求，且只匹配该 host。`passthrough` 和 `reset` 恢复该 host 的默认处理。两个包都可单独安装，只有启用的扩展参与路由。
+`opencode.ai` 在注册表里默认 `passthrough`。模型请求的代理与路由交给专门的代理工具（例如 Magpie），本仓库不重复干预；如需临时对照某条链路，仍可用 `/net-doctor set opencode.ai ...` 覆盖，`passthrough` 和 `reset` 恢复默认处理。
 
-Pi 的 `/reload` 会先移除旧实例的策略并关闭它们的连接池，再安装当前启用的策略。在 Pi 中移除扩展后重载即可生效。最后一条策略移除时，如果包装器仍由这两个扩展持有，就恢复安装前的 `fetch`；如果后来已有其他包装器接管，则保留它，旧包装器被调用时只负责透传。
-
-两个扩展都从 Pi 宿主的安装目录加载 `undici`。以 SDK 嵌入 Pi 的宿主应提供支持 `dispatcher` 的 `fetch`，并在销毁扩展前派发 `session_shutdown`。
+Net Doctor 从 Pi 宿主的安装目录加载 `undici`。以 SDK 嵌入 Pi 的宿主应提供支持 `dispatcher` 的 `fetch`，并在销毁扩展前派发 `session_shutdown`。
 
 ---
 
 # 已移除与已迁出的插件
+
+## OpenCode Fallback
+
+`extensions/opencode-fallback/` 已移除：该插件曾给发往 `opencode.ai` 的受限模型（GPT / Grok / Muse / Claude）固定代理，其余请求直连优先，并禁止重放模型请求。现在不再需要专门的模型代理服务：模型请求的代理、出口与回放保护交给专门的代理工具（例如 Magpie），本仓库只保留 Net Doctor 的链路诊断与按 host 覆盖，不承担模型代理职责。代码与离线测试均保留在 Git 历史里，需要时可从历史检出。
 
 ## Token Speed
 
@@ -746,7 +695,7 @@ Pi 的 `/reload` 会先移除旧实例的策略并关闭它们的连接池，再
 
 ## 开发与测试
 
-以下测试覆盖仓库内的四个插件（`subagent`、`chinese-prompt`、`opencode-fallback`、`net-doctor`）。
+以下测试覆盖仓库内的三个插件（`subagent`、`chinese-prompt`、`net-doctor`）。
 
 ```bash
 # 离线自动化测试（使用网络与密钥库假实现）
