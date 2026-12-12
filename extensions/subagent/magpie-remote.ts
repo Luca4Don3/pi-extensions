@@ -94,11 +94,18 @@ export function readMagpieRemoteConfig(
 	return undefined;
 }
 
+const modelCache = new Map<string, { expires: number; models: string[] }>();
+const DEFAULT_CACHE_TTL_MS = 30_000;
+
 /** 读取远端 Magpie 的模型 id；失败返回空数组，不阻断本地模型校验。 */
 export async function fetchRemoteMagpieModels(
 	config: MagpieRemoteConfig,
-	options: { timeoutMs?: number; fetchImpl?: typeof fetch } = {},
+	options: { timeoutMs?: number; cacheTtlMs?: number; fetchImpl?: typeof fetch } = {},
 ): Promise<string[]> {
+	const cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
+	const cacheKey = `${config.baseUrl}\0${config.apiKey ?? ""}`;
+	const cached = modelCache.get(cacheKey);
+	if (cacheTtlMs > 0 && cached && cached.expires > Date.now()) return cached.models;
 	const fetchImpl = options.fetchImpl ?? fetch;
 	const timeout = Math.max(100, options.timeoutMs ?? 1500);
 	try {
@@ -113,10 +120,17 @@ export async function fetchRemoteMagpieModels(
 		if (!response.ok) return [];
 		const payload = (await response.json()) as { data?: unknown };
 		if (!Array.isArray(payload.data)) return [];
-		return payload.data
+		const models = payload.data
 			.map((item) => (item && typeof item === "object" ? (item as { id?: unknown }).id : undefined))
 			.filter((id): id is string => typeof id === "string" && id.length > 0);
+		if (cacheTtlMs > 0) modelCache.set(cacheKey, { expires: Date.now() + cacheTtlMs, models });
+		return models;
 	} catch {
 		return [];
 	}
+}
+
+/** 测试与显式刷新用。 */
+export function clearMagpieRemoteModelCache(): void {
+	modelCache.clear();
 }

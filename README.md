@@ -321,7 +321,7 @@ Magpie 适配（可选）：读取 Pi `settings.json` 中的 `subagents` 配置�
 - 支持 `~/.pi/agent/magpie.json` 的 `baseUrl` / `apiKey`
 - 支持 Pi `/login magpie` 保存到 `auth.json` 的 `env.MAGPIE_BASE_URL` 与 key
 - 支持 Pi `models.json` 里 `magpie` provider 的 `baseUrl` / `apiKey`
-- 本地模型 registry 缺少 `magpie/...` 路由组时，会用 1.5 秒超时查询远端 `/v1/models` 再校验
+- 本地模型 registry 缺少 `magpie/...` 路由组时，会用 1.5 秒超时查询远端 `/v1/models` 再校验；结果缓存 30 秒
 - 远端配置同样只在 `PI_SUBAGENT_MAGPIE_ROUTING=true` 时使用
 
 `model` 接受 `provider/id`，可带 `:thinking` 后缀，用于覆盖本次调用的模型；`thinking` 按任务指定思考等级，优先于模型后缀。两者都可以放在 single 顶层、`tasks[]` 或 `chain[]` 的每一项里。省略时继承主会话模型，思考等级按角色取保守默认（侦查 `low`，其他 `medium`），且任何取值都不得超过主会话当前等级；越界会在启动子进程前显式失败，不会等到链式执行中途才报错。
