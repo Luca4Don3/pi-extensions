@@ -319,6 +319,7 @@ Magpie 适配（可选）：读取 Pi `settings.json` 中的 `subagents` 配置�
 
 - 支持 `MAGPIE_BASE_URL` + `MAGPIE_API_KEY`
 - 支持 `~/.pi/agent/magpie.json` 的 `baseUrl` / `apiKey`
+- 支持 Pi `/login magpie` 保存到 `auth.json` 的 `env.MAGPIE_BASE_URL` 与 key
 - 支持 Pi `models.json` 里 `magpie` provider 的 `baseUrl` / `apiKey`
 - 本地模型 registry 缺少 `magpie/...` 路由组时，会用 1.5 秒超时查询远端 `/v1/models` 再校验
 - 远端配置同样只在 `PI_SUBAGENT_MAGPIE_ROUTING=true` 时使用

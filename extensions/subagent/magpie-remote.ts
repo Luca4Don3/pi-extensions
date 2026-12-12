@@ -17,7 +17,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 export interface MagpieRemoteConfig {
 	baseUrl: string;
 	apiKey?: string;
-	source: "env" | "magpie.json" | "models.json";
+	source: "env" | "magpie.json" | "auth.json" | "models.json";
 }
 
 function normalizedBase(value: unknown): string | undefined {
@@ -65,6 +65,18 @@ export function readMagpieRemoteConfig(
 			baseUrl: fileBase,
 			apiKey: literalKey(magpieJson?.apiKey) ?? literalKey(env.MAGPIE_API_KEY),
 			source: "magpie.json",
+		};
+	}
+
+	const auth = readJson(path.join(agentDir, "auth.json"));
+	const authEntry = auth?.magpie as Record<string, unknown> | undefined;
+	const authEnv = authEntry?.env as Record<string, unknown> | undefined;
+	const authBase = normalizedBase(authEnv?.MAGPIE_BASE_URL ?? authEnv?.MAGPIE_GW_URL);
+	if (authBase) {
+		return {
+			baseUrl: authBase,
+			apiKey: literalKey(authEntry?.key) ?? literalKey(authEntry?.apiKey) ?? literalKey(env.MAGPIE_API_KEY),
+			source: "auth.json",
 		};
 	}
 
