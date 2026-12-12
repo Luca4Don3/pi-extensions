@@ -20,6 +20,7 @@ import { BackgroundJobsParams, SubagentParams } from "./params.js";
 import { renderCall, renderResult } from "./render.js";
 import { executeBackgroundJobs } from "./background-tool.js";
 import { cancelAllBackgroundJobs } from "./background.js";
+import { stopAllLiveSessions } from "./live-runner.js";
 
 export {
 	ALLOWED_AGENTS_ENV,
@@ -108,6 +109,7 @@ export default function (pi: ExtensionAPI) {
 	if (typeof pi.on === "function") {
 		pi.on("session_shutdown", () => {
 			cancelAllBackgroundJobs();
+			void stopAllLiveSessions();
 		});
 	}
 

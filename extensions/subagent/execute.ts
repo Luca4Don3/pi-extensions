@@ -43,6 +43,9 @@ import {
 	takeQueuedTask,
 } from "./background.js";
 import { notifyBackgroundJob } from "./background-tool.js";
+import { markBackgroundRunning } from "./background.js";
+import { startLiveSession } from "./live-runner.js";
+import { inferWrites } from "./write-lock.js";
 
 type ResolvedTaskItem = Omit<NonNullable<SubagentParamsType["tasks"]>[number], "agent"> & { agent: string };
 type ResolvedChainItem = Omit<NonNullable<SubagentParamsType["chain"]>[number], "agent"> & { agent: string };
@@ -479,6 +482,108 @@ export async function executeSubagent(
 					});
 				return job;
 			};
+
+			if (params.live) {
+				if (!params.background) {
+					return {
+						content: [{ type: "text", text: "live 需要同时设置 background:true。" }],
+						details: makeDetails("single")([]),
+						isError: true,
+					};
+				}
+				if (hasTasks || hasChain) {
+					return {
+						content: [{ type: "text", text: "live 仅支持 single 模式。" }],
+						details: makeDetails("single")([]),
+						isError: true,
+					};
+				}
+				if (params.taskId) {
+					return {
+						content: [{ type: "text", text: "live 暂不支持 taskId 续聊；请使用普通 background + taskId。" }],
+						details: makeDetails("single")([]),
+						isError: true,
+					};
+				}
+				const liveAgent = selectedAgent ? agents.find((agent) => agent.name === selectedAgent) : undefined;
+				if (!selectedAgent || !params.task || !liveAgent) {
+					return {
+						content: [{ type: "text", text: "live 需要有效的 agent + task。" }],
+						details: makeDetails("single")([]),
+						isError: true,
+					};
+				}
+				if (
+					params.worktree ||
+					liveAgent.worktree ||
+					liveAgent.verify ||
+					liveAgent.output ||
+					inferWrites(liveAgent)
+				) {
+					return {
+						content: [
+							{
+								type: "text",
+								text: "live 目前仅支持只读、无 worktree、无 verify、无 JSON 输出契约的 agent；其余任务请使用普通 background 队列。",
+							},
+						],
+						details: makeDetails("single")([]),
+						isError: true,
+					};
+				}
+				const liveCwd = params.cwd ?? resumeCwd ?? ctx.cwd;
+				const job = createBackgroundJob(selectedAgent, params.task, { cwd: liveCwd, live: true });
+				const callbacks = {
+					onRunning: () => markBackgroundRunning(job),
+					onResult: (result: SingleResult) => {
+						addUsage(spent, result.usage);
+						completeBackgroundJob(job, result);
+						notifyBackgroundJob(pi, job);
+					},
+					onError: (error: unknown) => {
+						failBackgroundJob(job, error);
+						notifyBackgroundJob(pi, job);
+					},
+					onPromise: (promise: Promise<void>) => {
+						job.promise = promise;
+					},
+				};
+				try {
+					await startLiveSession(
+						{
+							jobId: job.id,
+							agent: liveAgent,
+							agentName: selectedAgent,
+							task: params.task,
+							cwd: liveCwd,
+							modelConfig: modelConfigs[0],
+							maxOutputChars: getAgentOutputLimit(selectedAgent),
+							parentContext: getForkContext(selectedAgent, params.forkTurns),
+							codemode: params.codemode,
+							timeoutMs: resolveTimeout(selectedAgent),
+							session: { id: job.sessionId, dir: job.sessionDir },
+						},
+						callbacks,
+					);
+				} catch (error) {
+					failBackgroundJob(job, error);
+					notifyBackgroundJob(pi, job);
+					return {
+						content: [{ type: "text", text: `live 后台启动失败：${(error as Error).message}` }],
+						details: makeDetails("single")([]),
+						isError: true,
+					};
+				}
+				return {
+					content: [
+						{
+							type: "text",
+							text: `live 后台已启动：${job.id}（${selectedAgent}）。用 subagent-jobs send 可 steer，完成后会通知。`,
+						},
+					],
+					details: makeDetails("single")([]),
+				};
+			}
 
 			if (params.background) {
 				if (hasTasks || hasChain) {

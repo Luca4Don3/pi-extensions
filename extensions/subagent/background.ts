@@ -42,6 +42,8 @@ export interface BackgroundJob {
 	artifactPath?: string;
 	/** 运行中追加的任务，当前 run 完成后自动用同一 session 继续。 */
 	followUps: string[];
+	/** 是否使用 RPC 长连接（live）后台任务。 */
+	live?: boolean;
 }
 
 interface StoredJob {
@@ -61,6 +63,7 @@ interface StoredJob {
 	stopReason?: string;
 	artifactPath?: string;
 	followUps?: string[];
+	live?: boolean;
 }
 
 const jobs = new Map<string, BackgroundJob>();
@@ -122,6 +125,7 @@ function toStored(job: BackgroundJob): StoredJob {
 		stopReason: job.stopReason,
 		artifactPath: job.artifactPath,
 		followUps: job.followUps,
+		live: job.live,
 	};
 }
 
@@ -158,6 +162,7 @@ function fromStored(stored: StoredJob): BackgroundJob | undefined {
 		stopReason: stored.stopReason,
 		artifactPath: stored.artifactPath,
 		followUps: Array.isArray(stored.followUps) ? stored.followUps : [],
+		live: stored.live === true,
 	};
 }
 
@@ -221,6 +226,7 @@ export interface NewBackgroundJobOptions {
 	sessionId?: string;
 	sessionDir?: string;
 	parentJobId?: string;
+	live?: boolean;
 }
 
 export function createBackgroundJob(
@@ -240,6 +246,7 @@ export function createBackgroundJob(
 		task,
 		parentJobId: options.parentJobId ?? (process.env[JOB_ID_ENV]?.trim() || undefined),
 		cwd: options.cwd ?? process.cwd(),
+		live: options.live === true,
 		sessionId,
 		sessionDir,
 		startedAt: Date.now(),
@@ -287,6 +294,13 @@ export function completeBackgroundJob(job: BackgroundJob, result: SingleResult):
 			? "failed"
 			: "completed";
 	finishPersisted(job, status, result);
+}
+
+export function markBackgroundRunning(job: BackgroundJob): void {
+	job.status = "running";
+	job.finishedAt = undefined;
+	job.error = undefined;
+	persist(job);
 }
 
 export function failBackgroundJob(job: BackgroundJob, error: unknown): void {

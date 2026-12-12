@@ -1,0 +1,267 @@
+/**
+ * RPC 长连接后台子代理（live）。
+ *
+ * 与默认的一次性 JSON 子进程不同，这里用 RpcClient 保持子进程存活，允许
+ * 运行中 steer，或在空闲时用同一 session 继续。当前只支持只读、无 worktree、
+ * 无 verify 的 single 任务；写任务请使用普通 background 队列。
+ */
+
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import type { Message } from "@earendil-works/pi-ai";
+import { RpcClient } from "@earendil-works/pi-coding-agent";
+import type { AgentConfig } from "./agents.js";
+import { buildSubagentOutputPolicy } from "./format.js";
+import { buildChildEnvironment, readSubagentDepth } from "./env.js";
+import { readDefaultReads } from "./default-reads.js";
+import { readGitStatus } from "./git-status.js";
+import { hasTextOutput } from "./message-output.js";
+import type { ResolvedModelConfig } from "./model-config.js";
+import { accumulateUsage, createUsageStats } from "./usage.js";
+import type { SingleResult } from "./types.js";
+
+export interface LiveCallbacks {
+	onRunning: () => void;
+	onResult: (result: SingleResult) => void;
+	onError: (error: unknown) => void;
+	onPromise: (promise: Promise<void>) => void;
+}
+
+export interface LiveInput {
+	jobId: string;
+	agent: AgentConfig;
+	agentName: string;
+	task: string;
+	cwd: string;
+	modelConfig: ResolvedModelConfig;
+	maxOutputChars: number;
+	parentContext?: string;
+	codemode?: boolean;
+	timeoutMs: number;
+	session: { id: string; dir: string };
+}
+
+interface LiveSession {
+	jobId: string;
+	client: RpcClient;
+	input: LiveInput;
+	callbacks: LiveCallbacks;
+	previousCount: number;
+	running: boolean;
+	promise: Promise<void>;
+	tempDir: string;
+	tempPromptPath: string;
+}
+
+const sessions = new Map<string, LiveSession>();
+
+function writePrompt(agentName: string, prompt: string): { dir: string; filePath: string } {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagent-rpc-"));
+	const safe = agentName.replace(/[^\w.-]+/g, "_");
+	const filePath = path.join(dir, `prompt-${safe}.md`);
+	fs.writeFileSync(filePath, prompt, { encoding: "utf8", mode: 0o600 });
+	return { dir, filePath };
+}
+
+function toolArguments(agent: AgentConfig, requestedCodemode?: boolean): string[] {
+	const args: string[] = [];
+	const codemode = requestedCodemode ?? agent.codemode;
+	const denied = new Set((agent.disallowedTools ?? []).map((tool) => tool.trim()).filter(Boolean));
+	const codemodeEnabled =
+		!denied.has("codemode") &&
+		(codemode === true || (codemode === undefined && Boolean(agent.tools?.includes("codemode"))));
+	const exclude = new Set<string>();
+	if (agent.tools && agent.tools.length > 0) {
+		let tools = agent.tools.filter((tool) => !denied.has(tool));
+		if (codemodeEnabled && !tools.includes("codemode")) tools = [...tools, "codemode"];
+		else if (codemode === false) tools = tools.filter((tool) => tool !== "codemode");
+		if (tools.length > 0) args.push("--tools", tools.join(","));
+		else args.push("--no-tools");
+	} else if (agent.tools) {
+		args.push("--no-tools");
+	} else {
+		for (const tool of denied) exclude.add(tool);
+		if (codemodeEnabled) args.push("--tools", "+codemode");
+	}
+	if (!codemodeEnabled) exclude.add("codemode");
+	if (exclude.size > 0 && !(agent.tools && agent.tools.length === 0)) {
+		args.push("--exclude-tools", [...exclude].join(","));
+	}
+	return args;
+}
+
+async function buildArgs(input: LiveInput): Promise<{ args: string[]; tempDir: string; tempPromptPath: string }> {
+	const { agent, cwd, modelConfig } = input;
+	const args: string[] = [
+		"--session-id",
+		input.session.id,
+		"--session-dir",
+		input.session.dir,
+	];
+	if (agent.skills !== "inherit") {
+		args.push("--no-skills");
+		for (const skill of Array.isArray(agent.skills) ? agent.skills : []) {
+			args.push("--skill", path.resolve(cwd, skill));
+		}
+	}
+	args.push("--no-prompt-templates");
+	if (agent.inheritContextFiles === false) args.push("--no-context-files");
+	if (agent.extensions === "none" && !agent.tools?.includes("subagent")) args.push("--no-extensions");
+	args.push("--model", modelConfig.model, "--thinking", modelConfig.thinkingLevel);
+	args.push(...toolArguments(agent, input.codemode));
+
+	const preloaded = agent.defaultReads?.length ? await readDefaultReads(cwd, agent.defaultReads) : undefined;
+	const gitStatus = agent.gitStatus ? await readGitStatus(cwd) : undefined;
+	const prompt = [
+		agent.systemPrompt.trim(),
+		preloaded?.text,
+		gitStatus ? `## Git status\n\n\`\`\`\n${gitStatus}\n\`\`\`` : undefined,
+		input.parentContext,
+		buildSubagentOutputPolicy(input.maxOutputChars),
+	]
+		.filter(Boolean)
+		.join("\n\n");
+	const temp = writePrompt(agent.name, prompt);
+	args.push("--append-system-prompt", temp.filePath);
+	return { args, tempDir: temp.dir, tempPromptPath: temp.filePath };
+}
+
+function makeResult(input: LiveInput, messages: Message[]): SingleResult {
+	const usage = createUsageStats();
+	for (const message of messages) {
+		if (message.role === "assistant") accumulateUsage(usage, message.usage as never);
+	}
+	const lastAssistant = [...messages].reverse().find((message) => message.role === "assistant");
+	const result: SingleResult = {
+		agent: input.agentName,
+		agentSource: input.agent.source,
+		task: input.task,
+		exitCode: 0,
+		messages,
+		stderr: "",
+		usage,
+		model: input.modelConfig.model,
+		thinkingLevel: input.modelConfig.thinkingLevel,
+		stopReason: lastAssistant?.stopReason,
+		maxOutputChars: input.maxOutputChars,
+	};
+	if (!hasTextOutput(messages)) {
+		result.stopReason = "empty";
+		result.failureKind = "empty";
+		result.errorMessage = "子代理未返回任何文本输出";
+	}
+	return result;
+}
+
+async function runTurn(session: LiveSession, task: string): Promise<void> {
+	const { client, input, callbacks } = session;
+	session.running = true;
+	callbacks.onRunning();
+	try {
+		await client.prompt(`Task: ${task}`);
+		await client.waitForIdle(input.timeoutMs);
+		const all = (await client.getMessages()) as unknown[];
+		const messages = all.slice(session.previousCount) as Message[];
+		session.previousCount = all.length;
+		const result = makeResult(input, messages);
+		callbacks.onResult(result);
+	} catch (error) {
+		callbacks.onError(error);
+		void stopLiveSession(session.jobId);
+	} finally {
+		session.running = false;
+	}
+}
+
+function cleanup(session: LiveSession): void {
+	try {
+		fs.unlinkSync(session.tempPromptPath);
+	} catch {
+		// ignore
+	}
+	try {
+		fs.rmdirSync(session.tempDir);
+	} catch {
+		// ignore
+	}
+}
+
+export async function startLiveSession(input: LiveInput, callbacks: LiveCallbacks): Promise<LiveSession> {
+	const { args, tempDir, tempPromptPath } = await buildArgs(input);
+	const env = buildChildEnvironment(input.agent, readSubagentDepth(), process.env, input.jobId);
+	const cliPath = process.env.PI_SUBAGENT_RPC_CLI?.trim() || process.argv[1] || undefined;
+	const client = new RpcClient({
+		cwd: input.cwd,
+		env: env as Record<string, string>,
+		args,
+		...(cliPath ? { cliPath } : {}),
+	});
+	try {
+		await client.start();
+	} catch (error) {
+		try {
+			fs.unlinkSync(tempPromptPath);
+			fs.rmdirSync(tempDir);
+		} catch {
+			// ignore
+		}
+		throw error;
+	}
+	const session: LiveSession = {
+		jobId: input.jobId,
+		client,
+		input,
+		callbacks,
+		previousCount: 0,
+		running: false,
+		promise: Promise.resolve(),
+		tempDir,
+		tempPromptPath,
+	};
+	sessions.set(input.jobId, session);
+	session.promise = runTurn(session, input.task);
+	callbacks.onPromise(session.promise);
+	return session;
+}
+
+export function sendLiveTask(jobId: string, task: string): "steered" | "started" | "not-live" {
+	const session = sessions.get(jobId);
+	if (!session) return "not-live";
+	if (session.running) {
+		void session.client.steer(task).catch(() => {
+			// steer 可能刚好错过运行窗口；退化为当前 session 的下一轮。
+			session.promise = runTurn(session, task);
+			session.callbacks.onPromise(session.promise);
+		});
+		return "steered";
+	}
+	session.promise = runTurn(session, task);
+	session.callbacks.onPromise(session.promise);
+	return "started";
+}
+
+export async function stopLiveSession(jobId: string): Promise<void> {
+	const session = sessions.get(jobId);
+	if (!session) return;
+	sessions.delete(jobId);
+	try {
+		await session.client.abort();
+	} catch {
+		// ignore
+	}
+	try {
+		await session.client.stop();
+	} catch {
+		// ignore
+	}
+	cleanup(session);
+}
+
+export async function stopAllLiveSessions(): Promise<void> {
+	await Promise.allSettled([...sessions.keys()].map((id) => stopLiveSession(id)));
+}
+
+export function isLiveSession(jobId: string): boolean {
+	return sessions.has(jobId);
+}
