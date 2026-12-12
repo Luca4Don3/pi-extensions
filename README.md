@@ -227,7 +227,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 | 分类 | 能力 |
 | --- | --- |
-| 执行 | `single`、`parallel`（最多 8）、`chain`（`{previous}` / `{steps.id}`）、`background`、`taskId` 续聊 |
+| 执行 | `single`、`parallel`（最多 8）、`chain`（`{previous}` / `{steps.id}`）、`background`、`taskId` 续聊、父子 job 层级 |
 | 选择 | 按 `agent` 或 `agentTags`；`user` / `project` / `both`；内置、用户、项目同优先级覆盖 |
 | 上下文 | `forkTurns`、`defaultReads`、`gitStatus`、`inheritContextFiles`、`skills`、`extensions`、`cwd` |
 | 模型 | `model`、`:thinking` 后缀、`thinking`、模型作用域、启动前存在性校验、`appendUsage` 用量上报 |
