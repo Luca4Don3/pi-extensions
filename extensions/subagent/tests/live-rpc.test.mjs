@@ -1,0 +1,99 @@
+/**
+ * live RPC 后台测试：用 fake RPC CLI 模拟长连接子进程。
+ */
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import test, { after } from "node:test";
+import { createJiti } from "jiti";
+
+const jiti = createJiti(import.meta.url);
+const indexModule = await jiti.import(new URL("../index.ts", import.meta.url).pathname);
+const liveModule = await jiti.import(new URL("../live-runner.ts", import.meta.url).pathname);
+
+const dir = fs.mkdtempSync(join(resolve(".temp"), "subagent-live-"));
+process.env.PI_SUBAGENT_JOB_DIR = join(dir, "jobs");
+const agentsDir = join(dir, ".pi", "agents");
+fs.mkdirSync(agentsDir, { recursive: true });
+fs.writeFileSync(
+	join(agentsDir, "live.md"),
+	`---\nname: live\ndescription: live fixture\ntools: read\n---\nReply with the task.\n`,
+);
+
+const rpc = join(dir, "fake-rpc.cjs");
+fs.writeFileSync(
+	rpc,
+	`const readline=require("node:readline");
+let messages=[], busy=false;
+const out=o=>process.stdout.write(JSON.stringify(o)+"\\n");
+const assistant=text=>({role:"assistant",content:[{type:"text",text}],usage:{input:1,output:1,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:"stop",provider:"test",model:"test",api:"test",timestamp:Date.now()});
+function settle(text){messages.push(assistant(text));out({type:"message_end",message:messages.at(-1)});out({type:"agent_settled",aborted:false});}
+function run(text){busy=true;messages.push({role:"user",content:text,timestamp:Date.now()});setTimeout(()=>{busy=false;settle("ECHO:"+text.slice(-16));},150);}
+readline.createInterface({input:process.stdin}).on("line",line=>{let c;try{c=JSON.parse(line)}catch{return}const id=c.id;if(!id)return;
+if(c.type==="prompt"){out({id,type:"response",command:"prompt",success:true,data:{disposition:"started"}});run(c.message)}
+else if(c.type==="steer"){messages.push({role:"user",content:c.message,timestamp:Date.now()});out({id,type:"response",command:"steer",success:true,data:{disposition:"queued"}});setTimeout(()=>{busy=false;settle("STEER:"+c.message.slice(-16));},250)}
+else if(c.type==="get_messages"){out({id,type:"response",command:"get_messages",success:true,data:{messages}})}
+else if(c.type==="abort"){out({id,type:"response",command:"abort",success:true});out({type:"agent_settled",aborted:true})}
+else out({id,type:"response",command:c.type,success:false,error:"unsupported"});
+});
+process.on("SIGTERM",()=>process.exit(0));`,
+);
+process.env.PI_SUBAGENT_RPC_CLI = rpc;
+
+const tools = [];
+const notifications = [];
+indexModule.default({
+	registerTool: (tool) => tools.push(tool),
+	getThinkingLevel: () => "medium",
+	registerCommand: () => {},
+	on: () => {},
+	exec: async () => ({ code: 0, stdout: "", stderr: "", killed: false }),
+	sendMessage: async (message, options) => notifications.push({ message, options }),
+});
+const subagentTool = tools.find((tool) => tool.name === "subagent");
+const jobsTool = tools.find((tool) => tool.name === "subagent-jobs");
+const ctx = {
+	cwd: dir,
+	model: { provider: "test", id: "offline" },
+	thinkingLevel: "medium",
+	hasUI: true,
+	ui: { confirm: async () => true },
+	sessionManager: { getSessionId: () => "test-session-live" },
+};
+const invoke = (args) =>
+	subagentTool.execute("id", { agent: "live", task: "first", agentScope: "project", confirmProjectAgents: true, ...args }, undefined, undefined, ctx);
+const jobs = (args) => jobsTool.execute("id", args, undefined, undefined, ctx);
+after(async () => {
+	await liveModule.stopAllLiveSessions();
+	delete process.env.PI_SUBAGENT_RPC_CLI;
+	delete process.env.PI_SUBAGENT_JOB_DIR;
+	fs.rmSync(dir, { recursive: true, force: true });
+	fs.rmSync(join(tmpdir(), "pi-subagent-outputs", "test-session-live"), { recursive: true, force: true });
+});
+
+test("live 启动后 wait 得到结果，send 复用同一 RPC session", async () => {
+	const started = await invoke({ background: true, live: true });
+	assert.match(started.content[0].text, /live 后台已启动/);
+	const jobId = /bg-[a-z0-9]+/.exec(started.content[0].text)?.[0];
+	assert.ok(jobId);
+	const first = await jobs({ action: "wait", jobId, timeoutMs: 5000 });
+	assert.match(first.content[0].text, /ECHO:/);
+	const sent = await jobs({ action: "send", jobId, task: "second" });
+	assert.match(sent.content[0].text, /下一轮|steer/);
+	const second = await jobs({ action: "wait", jobId, timeoutMs: 5000 });
+	assert.match(second.content[0].text, /ECHO:|STEER:/);
+	assert.ok(notifications.length >= 2);
+});
+
+test("live 支持 steer 运行中的任务", async () => {
+	const started = await invoke({ background: true, live: true, task: "long" });
+	const jobId = /bg-[a-z0-9]+/.exec(started.content[0].text)?.[0];
+	assert.ok(jobId);
+	await new Promise((resolve) => setTimeout(resolve, 30));
+	const sent = await jobs({ action: "send", jobId, task: "change" });
+	assert.match(sent.content[0].text, /steer|下一轮/);
+	const waited = await jobs({ action: "wait", jobId, timeoutMs: 5000 });
+	assert.match(waited.content[0].text, /long|change|STEER/);
+});

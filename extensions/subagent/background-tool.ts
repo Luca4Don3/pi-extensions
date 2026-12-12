@@ -9,6 +9,7 @@ import {
 import { compactText, withArtifactNote } from "./format.js";
 import { getFinalOutput } from "./message-output.js";
 import type { BackgroundJobsParamsType } from "./params.js";
+import { sendLiveTask, stopLiveSession } from "./live-runner.js";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 300_000;
 
@@ -75,6 +76,7 @@ export async function executeBackgroundJobs(
 		return { text: formatJob(job, true), isError: job.status === "failed" };
 	}
 	if (params.action === "cancel" || params.action === "interrupt") {
+		if (job.live) await stopLiveSession(job.id);
 		const cancelled = cancelBackgroundJob(job.id);
 		return {
 			text: cancelled
@@ -85,6 +87,17 @@ export async function executeBackgroundJobs(
 	}
 	if (params.action === "send") {
 		if (!params.task?.trim()) return { text: "send 需要提供 task。", isError: true };
+		if (job.live) {
+			const live = sendLiveTask(job.id, params.task.trim());
+			if (live !== "not-live") {
+				return {
+					text: live === "steered"
+						? `已向 ${job.id} 的当前运行发送 steer；当前轮会包含这条指令。`
+						: `已在 ${job.id} 的同一 session 上启动下一轮。`,
+					isError: false,
+				};
+			}
+		}
 		const queued = queueBackgroundTask(job.id, params.task.trim());
 		if (queued === "queued") {
 			return {

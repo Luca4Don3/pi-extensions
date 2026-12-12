@@ -102,6 +102,12 @@ export const SubagentParams = Type.Object({
 			description: "在后台启动子代理并立即返回 jobId；仅支持 single。完成后会发送一条通知。",
 		}),
 	),
+	live: Type.Optional(
+		Type.Boolean({
+			description:
+				"使用 RPC 长连接后台子代理（需同时设置 background:true）；仅支持只读、无 worktree、无 verify 的 single 任务。",
+		}),
+	),
 	taskId: Type.Optional(
 		Type.String({
 			minLength: 1,

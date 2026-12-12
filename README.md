@@ -221,7 +221,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 | 分类 | 能力 |
 | --- | --- |
-| 执行 | `single`、`parallel`（最多 8）、`chain`（`{previous}` / `{steps.id}`）、`background`、`taskId` 续聊、父子 job 层级 |
+| 执行 | `single`、`parallel`（最多 8）、`chain`（`{previous}` / `{steps.id}`）、`background`、`taskId` 续聊、父子 job 层级、live RPC |
 | 选择 | 按 `agent` 或 `agentTags`；`user` / `project` / `both`；内置、用户、项目同优先级覆盖 |
 | 上下文 | `forkTurns`、`defaultReads`、`gitStatus`、`inheritContextFiles`、`skills`、`extensions`、`cwd` |
 | 模型 | `model`、`:thinking` 后缀、`thinking`、模型作用域、启动前存在性校验、`appendUsage` 用量上报 |
@@ -274,6 +274,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | `codemode` | single / task / chain | 本次是否启用 codemode；不继承父会话 |
 | `forkTurns` | single / task / chain | 带最近 N 个用户轮次或（agent 配置）`all` 的父会话上下文 |
 | `background` | single | 后台启动，立即返回 `jobId` |
+| `live` | single + background | 使用 RPC 长连接；只读、无 worktree、无 verify、无 JSON 契约 |
 | `taskId` | single | 恢复后台 job 的子会话；需同时提供 `task` |
 | `worktree` | single / parallel | 在临时 git worktree 运行；chain 拒绝 |
 | `cwd` | single / task / chain | 工作目录；续聊默认使用原 job cwd |
@@ -468,7 +469,7 @@ agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文�
 { "action": "send", "jobId": "bg-...", "task": "继续检查这个方向" }
 ```
 
-`send` 会把任务排队到当前运行中的 job；当前 run 完成后自动用同一个子会话继续执行，并发送新的完成通知。这是**排队续聊**，不是向已经运行的子进程实时注入消息。
+`send` 对普通 job 会把任务排队，当前 run 完成后自动用同一个子会话继续执行；对 `live: true` 的 RPC job，运行中会发送 `steer`，空闲时直接在同一 session 启动下一轮。
 
 完成时会发送一条 `subagent-background` 通知；空闲时可用 `triggerTurn` 拉起一轮响应。
 
@@ -486,6 +487,8 @@ agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文�
 - `subagent-jobs` 支持 `interrupt`，等价于取消运行中的 job
 - 已完成 job 默认保留 7 天，可用 `PI_SUBAGENT_JOB_MAX_AGE_DAYS` 调整；超期会清理 job 文件和对应 session（被其他 job 共享的 session 会保留）
 - 仅支持 `single`，`parallel` / `chain` 仍走前台等待
+- `live: true` 使用 `pi --mode rpc` 长连接，支持运行中 steer；当前只允许只读、无 worktree、无 verify、无 JSON 输出契约的任务
+- live 子进程在后台保留，父会话退出时统一停止；RPC 进程不跨父进程重启接管
 
 ### 父会话上下文（forkTurns）
 
@@ -541,7 +544,7 @@ denyTaskPatterns: ["production", "rm -rf"]
 
 | 来源 | 已采用 | 尚未采用 / 下一步 |
 | --- | --- | --- |
-| [OpenCode](https://opencode.ai/docs/agents/) | 后台子代理、`sessionID` 语义、`taskId` 续聊、完成通知、排队续聊 | 向正在运行的子进程实时注入消息；父/子会话实时合流 |
+| [OpenCode](https://opencode.ai/docs/agents/) | 后台子代理、`sessionID` 语义、`taskId` 续聊、完成通知、排队/live steer | 父/子会话实时合流 |
 | [Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents) | `forkTurns` 上下文边界、并发池、嵌套深度、`allowed_subagents` | 完整线程树、`send_message` / `interrupt_agent` / 邮箱、可读 agent 路径与昵称 |
 | [Claude Code](https://code.claude.com/docs/en/sub-agents) | markdown agent 定义、独立上下文、per-agent 工具/模型、fork 全量上下文、`disallowedTools`、git 状态快照 | agent teams / SendMessage、sibling roster、`SubagentHandback`、named skills 预加载 |
 | [Roo Code Boomerang](https://roocodeinc.github.io/Roo-Code/features/boomerang-tasks/) | 隔离 subtask、按角色委派、只回摘要、并行调查 | 任务栈/层级 UI、显式完成信号、逐 subtask 审批、orchestrator-only 无工具边界 |
@@ -553,7 +556,7 @@ denyTaskPatterns: ["production", "rm -rf"]
 
 进一步可学习的方向：
 
-1. **运行中任务控制**：已支持 `interrupt` 与排队 `send`；实时消息注入/状态流仍是下一步。
+1. **运行中任务控制**：已支持 `interrupt`、排队 `send` 与 live RPC `steer`；状态流/父会话合流仍是下一步。
 2. **任务层级与完成契约**：`parentJobId`、任务栈、显式 `handback`/完成信号，让父 Agent 能稳定恢复和导航。
 3. **输入护栏**：在 spawn 前做输入校验/tripwire，而不是只校验输出；OpenAI Agents SDK 的 guardrail 模型值得借鉴。
 4. **更细的工具策略**：named skills 预加载、agent teams 的工具继承与通信。
