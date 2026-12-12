@@ -483,6 +483,40 @@ export async function executeSubagent(
 				return job;
 			};
 
+			const approvalItems = hasChain
+				? resolvedChain!.map((step) => ({ agent: step.agent, task: step.task }))
+				: hasTasks
+					? resolvedTasks!.map((task) => ({ agent: task.agent, task: task.task }))
+					: selectedAgent && params.task
+						? [{ agent: selectedAgent, task: params.task }]
+						: [];
+			const approvalRequired = approvalItems.filter((item) =>
+				agents.find((agent) => agent.name === item.agent)?.requiresApproval,
+			);
+			if (approvalRequired.length > 0) {
+				if (!ctx.hasUI) {
+					return {
+						content: [{ type: "text", text: "拒绝执行：agent 要求人工确认，但当前没有可用 UI。" }],
+						details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
+						isError: true,
+					};
+				}
+				const preview = approvalRequired
+					.map((item) => `- ${item.agent}: ${item.task.replace(/\s+/g, " ").slice(0, 160)}`)
+					.join("\n");
+				const approved = await ctx.ui.confirm(
+					"Approve subagent task?",
+					`以下 agent 要求人工确认：\n\n${preview}`,
+				);
+				if (!approved) {
+					return {
+						content: [{ type: "text", text: "Canceled: subagent task not approved." }],
+						details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
+						isError: true,
+					};
+				}
+			}
+
 			if (params.live) {
 				if (!params.background) {
 					return {

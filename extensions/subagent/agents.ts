@@ -60,6 +60,8 @@ export interface AgentConfig {
 	maxTaskChars?: number;
 	/** 任务输入黑名单（大小写不敏感的纯文本子串）。 */
 	denyTaskPatterns?: string[];
+	/** 启动前是否需要用户人工确认（HITL）。 */
+	requiresApproval?: boolean;
 	/** 带多少轮父会话上下文（最近 N 个用户消息）或 all；未声明表示不带。 */
 	forkTurns?: number | "all";
 	/** 是否继承项目/全局 AGENTS.md；false 时传 --no-context-files。 */
@@ -230,6 +232,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 		const maxTaskChars =
 			Number.isInteger(maxTaskCharsRaw) && maxTaskCharsRaw > 0 ? maxTaskCharsRaw : undefined;
 		const denyTaskPatterns = readStringList(raw.denyTaskPatterns ?? raw.deny_task_patterns);
+		const requiresApproval = readBoolean(raw.requiresApproval ?? raw.requires_approval);
 
 		agents.push({
 			name: frontmatter.name,
@@ -260,6 +263,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 			gitStatus,
 			maxTaskChars,
 			denyTaskPatterns,
+			requiresApproval,
 			inheritContextFiles,
 			skills,
 			extensions,

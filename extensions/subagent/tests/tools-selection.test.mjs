@@ -36,6 +36,7 @@ writeAgent("deny-tools", "tools: read, grep, bash\ndisallowedTools: bash\n");
 writeAgent("deny-inherit", "disallowedTools: [bash, codemode]\n");
 writeAgent("all-denied", "tools: read\ndisallowedTools: read\n");
 writeAgent("guarded", "tools: read\nmaxTaskChars: 20\ndenyTaskPatterns: [secret]\n");
+writeAgent("approval", "tools: read\nrequiresApproval: true\n");
 
 test("frontmatter tools 三种语义", () => {
 	const { agents } = agentsModule.discoverAgents(dir, "project");
@@ -53,6 +54,7 @@ test("frontmatter tools 三种语义", () => {
 	assert.deepEqual(find("deny-inherit")?.disallowedTools, ["bash", "codemode"]);
 	assert.equal(find("guarded")?.maxTaskChars, 20);
 	assert.deepEqual(find("guarded")?.denyTaskPatterns, ["secret"]);
+	assert.equal(find("approval")?.requiresApproval, true);
 });
 
 test("doctor 区分 none / 继承 / 列表", () => {
@@ -275,4 +277,41 @@ test("maxTaskChars 与 denyTaskPatterns 在启动前拒绝", async () => {
 	const blocked = await invoke("guarded", { task: "contains SECRET" });
 	assert.equal(blocked.isError, true);
 	assert.match(blocked.content[0].text, /黑名单/);
+});
+
+test("requiresApproval 在无 UI 或拒绝时阻止启动", async () => {
+	const noUi = await tool.execute(
+		"id",
+		{ agent: "approval", task: "t", agentScope: "project", confirmProjectAgents: true },
+		undefined,
+		undefined,
+		{ ...ctx, hasUI: false },
+	);
+	assert.equal(noUi.isError, true);
+	assert.match(noUi.content[0].text, /人工确认|UI/);
+	const rejected = await tool.execute(
+		"id",
+		{ agent: "approval", task: "t", agentScope: "project", confirmProjectAgents: true },
+		undefined,
+		undefined,
+		{ ...ctx, ui: { confirm: async () => false } },
+	);
+	assert.equal(rejected.isError, true);
+	assert.match(rejected.content[0].text, /not approved/);
+});
+
+test("requiresApproval 批准后正常启动", async () => {
+	const restore = withScript(argvScript);
+	try {
+		const result = await tool.execute(
+			"id",
+			{ agent: "approval", task: "t", agentScope: "project", confirmProjectAgents: true },
+			undefined,
+			undefined,
+			ctx,
+		);
+		assert.notEqual(result.isError, true);
+	} finally {
+		restore();
+	}
 });
