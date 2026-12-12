@@ -9,6 +9,7 @@ import { collectAuditRecords, formatAuditSummary, summarizeAudit } from "./audit
 import { listBackgroundJobs } from "./background.js";
 import { formatJobTree } from "./background-tool.js";
 import { lintAgents } from "./lint.js";
+import { readMagpieSubagentSettings } from "./magpie-config.js";
 import { checkModel } from "./model-check.js";
 import { MODEL_SCOPE_ENV, resolveModelScope } from "./model-scope.js";
 
@@ -37,6 +38,7 @@ export function registerDoctorCommand(pi: ExtensionAPI): void {
 				.map(([tag, names]) => ({ tag, agents: names.sort() }))
 				.sort((a, b) => b.agents.length - a.agents.length || a.tag.localeCompare(b.tag));
 			const untaggedAgents = discovery.agents.filter((agent) => !agent.tags?.length).map((agent) => agent.name);
+			const magpieSettings = readMagpieSubagentSettings();
 			const registryModels = ctx.modelRegistry?.getAll?.() ?? [];
 			const candidates = registryModels.map((model) => ({ provider: model.provider, id: model.id }));
 			if (candidates.length > 0) {
@@ -65,6 +67,13 @@ export function registerDoctorCommand(pi: ExtensionAPI): void {
 				worktrees: await collectWorktreeStats(),
 				tagSummary,
 				untaggedAgents,
+				magpie: magpieSettings
+					? {
+						defaultModel: magpieSettings.defaultModel,
+						defaultThinking: magpieSettings.defaultThinking,
+						agentOverrides: Object.keys(magpieSettings.agentOverrides).length,
+					}
+					: undefined,
 				environment: [
 					{
 						key: MAX_CONCURRENCY_ENV,

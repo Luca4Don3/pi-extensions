@@ -47,6 +47,7 @@ import { appendAudit, shouldPersistOutput, writeArtifact } from "./artifact.js";
 import { markBackgroundRunning } from "./background.js";
 import { startLiveSession } from "./live-runner.js";
 import { inferWrites } from "./write-lock.js";
+import { readMagpieSubagentSettings, resolveMagpieDefaults } from "./magpie-config.js";
 
 type ResolvedTaskItem = Omit<NonNullable<SubagentParamsType["tasks"]>[number], "agent"> & { agent: string };
 type ResolvedChainItem = Omit<NonNullable<SubagentParamsType["chain"]>[number], "agent"> & { agent: string };
@@ -374,13 +375,19 @@ export async function executeSubagent(
 					model: ctx.model,
 					thinkingLevel: parentThinking,
 				};
+				const magpieSettings = readMagpieSubagentSettings();
 				const resolveTaskConfig = (agent: string, thinking?: unknown) => {
 					const agentModel = agents.find((item) => item.name === agent)?.model;
+					// Magpie 只补默认值；调用参数、agent 显式 model 和 inherit 优先。
+					const magpie = resolveMagpieDefaults(agent, agentModel, params.model, magpieSettings);
 					return resolveModelConfig(
 						parentModelConfig,
 						{
-							model: params.model ?? agentModel,
-							thinking: asThinkingLevel(thinking) ?? asThinkingLevel(params.thinking),
+							model: params.model ?? magpie.model,
+							thinking:
+								asThinkingLevel(thinking) ??
+								asThinkingLevel(params.thinking) ??
+								magpie.thinking,
 						},
 						agent,
 					);
