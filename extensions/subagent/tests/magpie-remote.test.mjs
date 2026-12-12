@@ -10,7 +10,7 @@ import test from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
-const { readMagpieRemoteConfig, fetchRemoteMagpieModels } = await jiti.import(
+const { readMagpieRemoteConfig, fetchRemoteMagpieModels, clearMagpieRemoteModelCache } = await jiti.import(
 	new URL("../magpie-remote.ts", import.meta.url).pathname,
 );
 
@@ -73,4 +73,20 @@ test("查询 /v1/models 并解析 id，失败返回空数组", async () => {
 		{ fetchImpl: async () => ({ ok: false }) },
 	);
 	assert.deepEqual(failed, []);
+});
+
+test("远端模型查询有短 TTL 缓存", async () => {
+	clearMagpieRemoteModelCache();
+	let calls = 0;
+	const fetchImpl = async () => {
+		calls++;
+		return { ok: true, json: async () => ({ data: [{ id: "group/fast" }] }) };
+	};
+	const config = { baseUrl: "http://cache.test:3425", source: "env" };
+	const first = await fetchRemoteMagpieModels(config, { fetchImpl });
+	const second = await fetchRemoteMagpieModels(config, { fetchImpl });
+	assert.deepEqual(first, ["group/fast"]);
+	assert.deepEqual(second, ["group/fast"]);
+	assert.equal(calls, 1);
+	clearMagpieRemoteModelCache();
 });
