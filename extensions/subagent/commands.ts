@@ -6,6 +6,8 @@ import { collectArtifactStats, collectWorktreeStats, formatDoctorReport } from "
 import { SKIP_ACCEPTANCE_ENV, readSubagentDepth, resolveMaxDepth } from "./env.js";
 import { MAX_CONCURRENCY_ENV, resolveSharedConcurrency, sharedLimiter } from "./limiter.js";
 import { collectAuditRecords, formatAuditSummary, summarizeAudit } from "./audit-report.js";
+import { listBackgroundJobs } from "./background.js";
+import { formatJobTree } from "./background-tool.js";
 import { lintAgents } from "./lint.js";
 import { checkModel } from "./model-check.js";
 import { MODEL_SCOPE_ENV, resolveModelScope } from "./model-scope.js";
@@ -109,6 +111,16 @@ export function registerAuditCommand(pi: ExtensionAPI): void {
 			const days = Math.max(1, Math.min(90, Number.isFinite(parsed) ? parsed : 7));
 			const { records, sessions } = await collectAuditRecords(artifactRoot(), days);
 			ctx.ui.notify(formatAuditSummary(summarizeAudit(records, { days, sessions })), "info");
+		},
+	});
+}
+
+export function registerJobsCommand(pi: ExtensionAPI): void {
+	pi.registerCommand("subagent-jobs", {
+		description: "查看后台 subagent 任务树与完成摘要",
+		handler: async (_args, ctx) => {
+			const jobs = listBackgroundJobs();
+			ctx.ui.notify(jobs.length === 0 ? "没有后台 subagent 任务。" : `后台任务树（${jobs.length}）：\n${formatJobTree(jobs)}`, "info");
 		},
 	});
 }

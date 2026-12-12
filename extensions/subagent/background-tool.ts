@@ -47,7 +47,7 @@ function formatJob(job: BackgroundJob, includeOutput = false): string {
 	return lines.join("\n");
 }
 
-function formatTree(jobs: readonly BackgroundJob[]): string {
+export function formatJobTree(jobs: readonly BackgroundJob[]): string {
 	const byParent = new Map<string | undefined, BackgroundJob[]>();
 	const ids = new Set(jobs.map((job) => job.id));
 	for (const job of jobs) {
@@ -61,7 +61,10 @@ function formatTree(jobs: readonly BackgroundJob[]): string {
 		for (const job of byParent.get(parent) ?? []) {
 			if (seen.has(job.id)) continue;
 			seen.add(job.id);
-			lines.push(`${"  ".repeat(depth)}- ${job.id} · ${job.agent} · ${statusLabel(job)} · ${job.task.replace(/\s+/g, " ").slice(0, 60)}`);
+			const handback = job.status === "completed" && job.resultText
+				? ` · ${job.resultText.replace(/\s+/g, " ").slice(0, 80)}`
+				: "";
+			lines.push(`${"  ".repeat(depth)}- ${job.id} · ${job.agent} · ${statusLabel(job)} · ${job.task.replace(/\s+/g, " ").slice(0, 60)}${handback}`);
 			walk(job.id, depth + 1, seen);
 		}
 	};
@@ -101,7 +104,7 @@ export async function executeBackgroundJobs(
 	}
 	if (params.action === "tree") {
 		const jobs = listBackgroundJobs();
-		return { text: `后台任务树（${jobs.length}）：\n${formatTree(jobs)}`, isError: false };
+		return { text: `后台任务树（${jobs.length}）：\n${formatJobTree(jobs)}`, isError: false };
 	}
 	const job = requireJob(params.jobId);
 	if (typeof job === "string") return { text: job, isError: true };

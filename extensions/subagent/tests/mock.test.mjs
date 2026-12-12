@@ -176,6 +176,7 @@ test("8. 注册 subagent 工具并暴露决策指南", () => {
 	assert.ok(Array.isArray(subagentTool.promptGuidelines));
 	assert.ok(registeredCommands.includes("subagent-doctor"));
 	assert.ok(registeredCommands.includes("subagent-audit"));
+	assert.ok(registeredCommands.includes("subagent-jobs"));
 	assert.ok(subagentTool.promptGuidelines.length >= 6, "指南条目过少，判断标准不完整");
 });
 
