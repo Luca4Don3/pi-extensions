@@ -13,6 +13,13 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { THINKING_LEVELS } from "./model-config.js";
 
 export const MAGPIE_SETTINGS_ENV = "PI_SUBAGENT_MAGPIE_SETTINGS";
+export const MAGPIE_ROUTING_ENV = "PI_SUBAGENT_MAGPIE_ROUTING";
+
+/** 默认关闭：只有宿主显式开启时才把 Magpie 分配作为回退默认。 */
+export function magpieRoutingEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+	const value = env[MAGPIE_ROUTING_ENV]?.trim().toLowerCase();
+	return value === "true" || value === "1";
+}
 
 export interface MagpieAgentOverride {
 	model?: string;

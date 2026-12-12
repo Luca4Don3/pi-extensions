@@ -10,7 +10,7 @@ import test from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
-const { readMagpieSubagentSettings, resolveMagpieDefaults } = await jiti.import(
+const { magpieRoutingEnabled, readMagpieSubagentSettings, resolveMagpieDefaults } = await jiti.import(
 	new URL("../magpie-config.ts", import.meta.url).pathname,
 );
 
@@ -56,4 +56,11 @@ test("优先级：调用参数 > agent 显式 > agentOverrides > Magpie 默认",
 	});
 	assert.deepEqual(resolveMagpieDefaults("reviewer", undefined, "call/model", settings), {});
 	assert.deepEqual(resolveMagpieDefaults("reviewer", "inherit", undefined, settings), {});
+});
+
+test("Magpie 路由默认关闭，显式 true/1 才开启", () => {
+	assert.equal(magpieRoutingEnabled({}), false);
+	assert.equal(magpieRoutingEnabled({ PI_SUBAGENT_MAGPIE_ROUTING: "false" }), false);
+	assert.equal(magpieRoutingEnabled({ PI_SUBAGENT_MAGPIE_ROUTING: "true" }), true);
+	assert.equal(magpieRoutingEnabled({ PI_SUBAGENT_MAGPIE_ROUTING: "1" }), true);
 });

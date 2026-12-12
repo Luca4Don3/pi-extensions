@@ -364,7 +364,9 @@ test("Magpie subagents 默认模型与思考等级作为回退", async () => {
 		subagents: { defaultModel: "magpie/group/fast", defaultThinking: "low" },
 	}));
 	const previous = process.env.PI_SUBAGENT_MAGPIE_SETTINGS;
+	const previousRouting = process.env.PI_SUBAGENT_MAGPIE_ROUTING;
 	process.env.PI_SUBAGENT_MAGPIE_SETTINGS = settingsPath;
+	process.env.PI_SUBAGENT_MAGPIE_ROUTING = "true";
 	const restore = withScript(argvScript);
 	try {
 		const r = await invoke("magpie-default");
@@ -375,5 +377,30 @@ test("Magpie subagents 默认模型与思考等级作为回退", async () => {
 		restore();
 		if (previous === undefined) delete process.env.PI_SUBAGENT_MAGPIE_SETTINGS;
 		else process.env.PI_SUBAGENT_MAGPIE_SETTINGS = previous;
+		if (previousRouting === undefined) delete process.env.PI_SUBAGENT_MAGPIE_ROUTING;
+		else process.env.PI_SUBAGENT_MAGPIE_ROUTING = previousRouting;
+	}
+});
+
+test("Magpie 设置存在但未开启时不接管模型", async () => {
+	const settingsPath = join(dir, "magpie-disabled.json");
+	fs.writeFileSync(settingsPath, JSON.stringify({
+		subagents: { defaultModel: "magpie/group/fast", defaultThinking: "low" },
+	}));
+	const previousSettings = process.env.PI_SUBAGENT_MAGPIE_SETTINGS;
+	const previousRouting = process.env.PI_SUBAGENT_MAGPIE_ROUTING;
+	process.env.PI_SUBAGENT_MAGPIE_SETTINGS = settingsPath;
+	delete process.env.PI_SUBAGENT_MAGPIE_ROUTING;
+	const restore = withScript(argvScript);
+	try {
+		const r = await invoke("magpie-default");
+		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
+		assert.equal(argv[argv.indexOf("--model") + 1], "test/offline");
+	} finally {
+		restore();
+		if (previousSettings === undefined) delete process.env.PI_SUBAGENT_MAGPIE_SETTINGS;
+		else process.env.PI_SUBAGENT_MAGPIE_SETTINGS = previousSettings;
+		if (previousRouting === undefined) delete process.env.PI_SUBAGENT_MAGPIE_ROUTING;
+		else process.env.PI_SUBAGENT_MAGPIE_ROUTING = previousRouting;
 	}
 });

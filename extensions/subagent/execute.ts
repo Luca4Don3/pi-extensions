@@ -47,7 +47,12 @@ import { appendAudit, shouldPersistOutput, writeArtifact } from "./artifact.js";
 import { markBackgroundRunning } from "./background.js";
 import { startLiveSession } from "./live-runner.js";
 import { inferWrites } from "./write-lock.js";
-import { readMagpieSubagentSettings, resolveMagpieDefaults } from "./magpie-config.js";
+import {
+	magpieRoutingEnabled,
+	readMagpieSubagentSettings,
+	resolveMagpieDefaults,
+} from "./magpie-config.js";
+import { fetchRemoteMagpieModels, readMagpieRemoteConfig } from "./magpie-remote.js";
 
 type ResolvedTaskItem = Omit<NonNullable<SubagentParamsType["tasks"]>[number], "agent"> & { agent: string };
 type ResolvedChainItem = Omit<NonNullable<SubagentParamsType["chain"]>[number], "agent"> & { agent: string };
@@ -375,7 +380,8 @@ export async function executeSubagent(
 					model: ctx.model,
 					thinkingLevel: parentThinking,
 				};
-				const magpieSettings = readMagpieSubagentSettings();
+				const magpieEnabled = magpieRoutingEnabled();
+				const magpieSettings = magpieEnabled ? readMagpieSubagentSettings() : undefined;
 				const resolveTaskConfig = (agent: string, thinking?: unknown) => {
 					const agentModel = agents.find((item) => item.name === agent)?.model;
 					// Magpie 只补默认值；调用参数、agent 显式 model 和 inherit 优先。
@@ -413,6 +419,22 @@ export async function executeSubagent(
 				const registryModels = ctx.modelRegistry?.getAll?.() ?? [];
 				if (registryModels.length > 0) {
 					const candidates = registryModels.map((entry) => ({ provider: entry.provider, id: entry.id }));
+					if (magpieEnabled) {
+						// 远端 Magpie 的路由组可能不在本地 models.json；缺失时向网关短超时查询一次。
+						const known = new Set(candidates.map((entry) => `${entry.provider}/${entry.id}`.toLowerCase()));
+						const missing = modelConfigs.some(
+							(config) =>
+								config.model.startsWith("magpie/") &&
+								!known.has(config.model.toLowerCase()),
+						);
+						if (missing) {
+							const remote = readMagpieRemoteConfig();
+							if (remote) {
+								const ids = await fetchRemoteMagpieModels(remote);
+								for (const id of ids) candidates.push({ provider: "magpie", id });
+							}
+						}
+					}
 					for (const config of modelConfigs) {
 						const check = checkModel(config.model, candidates);
 						if (!check.ok) throw new Error(check.message);
