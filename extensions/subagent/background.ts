@@ -14,6 +14,7 @@ import { compactText } from "./format.js";
 import { getFinalOutput } from "./message-output.js";
 import { isFailedResult, type SingleResult } from "./types.js";
 import { JOB_ID_ENV } from "./env.js";
+import { mailboxDirectory } from "./mailbox.js";
 
 export const BACKGROUND_JOB_DIR_ENV = "PI_SUBAGENT_JOB_DIR";
 export const BACKGROUND_JOB_MAX_AGE_ENV = "PI_SUBAGENT_JOB_MAX_AGE_DAYS";
@@ -100,6 +101,11 @@ function removeJobArtifacts(job: BackgroundJob): void {
 		fs.unlinkSync(jobFile(job.id));
 	} catch {
 		// 已删除或不可写。
+	}
+	try {
+		fs.rmSync(mailboxDirectory(job.id), { recursive: true, force: true });
+	} catch {
+		// mailbox 清理失败不影响结果。
 	}
 	try {
 		const sessionsRoot = path.resolve(backgroundJobRoot(), "sessions");
