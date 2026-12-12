@@ -43,6 +43,7 @@ import {
 	takeQueuedTask,
 } from "./background.js";
 import { notifyBackgroundJob } from "./background-tool.js";
+import { appendAudit, shouldPersistOutput, writeArtifact } from "./artifact.js";
 import { markBackgroundRunning } from "./background.js";
 import { startLiveSession } from "./live-runner.js";
 import { inferWrites } from "./write-lock.js";
@@ -614,6 +615,36 @@ export async function executeSubagent(
 					onResult: (result: SingleResult) => {
 						addUsage(spent, result.usage);
 						completeBackgroundJob(job, result);
+						const output = getFinalOutput(result.messages);
+						if (sessionId && shouldPersistOutput(output)) {
+							void writeArtifact({
+								sessionId,
+								agent: selectedAgent!,
+								task: params.task!,
+								output,
+								model: result.model,
+								usage: result.usage,
+								status: result.failureKind ? `failed (${result.failureKind})` : "ok",
+							}).then((artifact) => {
+								result.artifactPath = artifact.path;
+							}).catch(() => {});
+						}
+						if (sessionId) {
+							void appendAudit(sessionId, {
+								agent: selectedAgent!,
+								task: params.task!.slice(0, 200),
+								exitCode: result.exitCode,
+								failureKind: result.failureKind,
+								stopReason: result.stopReason,
+								tokens: result.usage.input + result.usage.output + result.usage.cacheRead + result.usage.cacheWrite,
+								costUsd: result.usage.cost,
+								durationMs: Date.now() - job.startedAt,
+								artifactPath: result.artifactPath,
+								maxTurns: resolveMaxTurns(selectedAgent),
+								acceptance: result.acceptance ? (result.acceptance.passed ? "passed" : "failed") : undefined,
+								structured: result.structuredOutput !== undefined,
+							}).catch(() => {});
+						}
 						notifyBackgroundJob(pi, job);
 					},
 					onError: (error: unknown) => {
