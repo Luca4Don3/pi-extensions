@@ -404,3 +404,40 @@ test("Magpie 设置存在但未开启时不接管模型", async () => {
 		else process.env.PI_SUBAGENT_MAGPIE_ROUTING = previousRouting;
 	}
 });
+
+test("分类器 tripwire 的用量计入预算", async () => {
+	const previous = process.env.PI_SUBAGENT_MAX_COST_USD;
+	process.env.PI_SUBAGENT_MAX_COST_USD = "0.5";
+	const classifierCtx = {
+		...ctx,
+		modelRegistry: {
+			getModelOfType: () => ({ provider: "test", id: "classifier" }),
+			classify: async () => ({
+				stopReason: "stop",
+				answers: { tripwire: { type: "bool", probability: 0.1 } },
+				usage: {
+					input: 1,
+					output: 1,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 2,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+				},
+			}),
+		},
+	};
+	try {
+		const r = await tool.execute(
+			"id",
+			{ agent: "classified", task: "normal task", agentScope: "project", confirmProjectAgents: true },
+			undefined,
+			undefined,
+			classifierCtx,
+		);
+		assert.equal(r.isError, true);
+		assert.match(r.content[0].text, /预算/);
+	} finally {
+		if (previous === undefined) delete process.env.PI_SUBAGENT_MAX_COST_USD;
+		else process.env.PI_SUBAGENT_MAX_COST_USD = previous;
+	}
+});

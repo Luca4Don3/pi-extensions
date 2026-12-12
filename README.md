@@ -577,6 +577,7 @@ denyTaskPatterns: ["production", "rm -rf"]
 - `requiresApproval: true` 时，启动前通过 `ctx.ui.confirm` 请求人工确认；无 UI 或拒绝则不启动
 - 超过字符上限或命中纯文本黑名单时，在启动子进程前直接拒绝
 - `inputClassifier` 使用 Pi decision model：分类器不可用、执行失败或概率达到阈值时 **fail closed**，不启动子进程
+- 分类器返回的 usage 会计入 `PI_SUBAGENT_MAX_COST_USD` / `PI_SUBAGENT_MAX_TOKENS` 预算，超过后拒绝后续启动
 
 配置示例：
 
