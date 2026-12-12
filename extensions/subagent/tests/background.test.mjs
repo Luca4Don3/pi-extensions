@@ -241,3 +241,24 @@ test("send 将任务排队，当前 job 完成后自动续聊", async () => {
 		restore();
 	}
 });
+
+test("tree 展示父子层级，message 写入 mailbox", async () => {
+	const parent = backgroundModule.createBackgroundJob("bg", "parent task");
+	const child = backgroundModule.createBackgroundJob("bg", "child task", { parentJobId: parent.id });
+	const tree = await jobs({ action: "tree" });
+	assert.match(tree.content[0].text, new RegExp(parent.id));
+	assert.match(tree.content[0].text, new RegExp(child.id));
+	assert.match(tree.content[0].text, /parent task/);
+	const message = await jobs({
+		action: "message",
+		jobId: parent.id,
+		text: "team note",
+		fromJobId: child.id,
+	});
+	assert.match(message.content[0].text, /mailbox/);
+	const status = await jobs({ action: "status", jobId: parent.id });
+	assert.match(status.content[0].text, /mailbox \(1\):/);
+	assert.match(status.content[0].text, /team note/);
+	await jobs({ action: "cancel", jobId: parent.id });
+	await jobs({ action: "cancel", jobId: child.id });
+});

@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
+	addMailboxMessage,
 	cancelBackgroundJob,
 	getBackgroundJob,
 	listBackgroundJobs,
@@ -24,7 +25,7 @@ function statusLabel(job: BackgroundJob): string {
 function formatJob(job: BackgroundJob, includeOutput = false): string {
 	const elapsed = ((job.finishedAt ?? Date.now()) - job.startedAt) / 1000;
 	const lines = [
-		`- ${job.id} · ${job.agent} · ${statusLabel(job)} · ${elapsed.toFixed(1)}s${job.parentJobId ? ` · parent=${job.parentJobId}` : ""}${job.followUps.length ? ` · queued=${job.followUps.length}` : ""}`,
+		`- ${job.id} · ${job.agent} · ${statusLabel(job)} · ${elapsed.toFixed(1)}s${job.parentJobId ? ` · parent=${job.parentJobId}` : ""}${job.followUps.length ? ` · queued=${job.followUps.length}` : ""}${job.mailbox.length ? ` · mailbox=${job.mailbox.length}` : ""}`,
 		`  task: ${job.task.replace(/\s+/g, " ").trim().slice(0, 160)}`,
 	];
 	if (!includeOutput) return lines.join("\n");
@@ -37,6 +38,34 @@ function formatJob(job: BackgroundJob, includeOutput = false): string {
 	const failureKind = job.result?.failureKind ?? job.failureKind;
 	if (failureKind) lines.push("", `failureKind: ${failureKind}`);
 	if (!job.result && job.artifactPath) lines.push("", `artifact: ${job.artifactPath}`);
+	if (job.mailbox.length > 0) {
+		lines.push("", `mailbox (${job.mailbox.length}):`);
+		for (const message of job.mailbox.slice(-5)) {
+			lines.push(`- ${message.from ?? "parent"}: ${message.text.replace(/\s+/g, " ").slice(0, 160)}`);
+		}
+	}
+	return lines.join("\n");
+}
+
+function formatTree(jobs: readonly BackgroundJob[]): string {
+	const byParent = new Map<string | undefined, BackgroundJob[]>();
+	const ids = new Set(jobs.map((job) => job.id));
+	for (const job of jobs) {
+		const parent = job.parentJobId && ids.has(job.parentJobId) ? job.parentJobId : undefined;
+		const children = byParent.get(parent) ?? [];
+		children.push(job);
+		byParent.set(parent, children);
+	}
+	const lines: string[] = [];
+	const walk = (parent: string | undefined, depth: number, seen: Set<string>) => {
+		for (const job of byParent.get(parent) ?? []) {
+			if (seen.has(job.id)) continue;
+			seen.add(job.id);
+			lines.push(`${"  ".repeat(depth)}- ${job.id} · ${job.agent} · ${statusLabel(job)} · ${job.task.replace(/\s+/g, " ").slice(0, 60)}`);
+			walk(job.id, depth + 1, seen);
+		}
+	};
+	walk(undefined, 0, new Set());
 	return lines.join("\n");
 }
 
@@ -70,6 +99,10 @@ export async function executeBackgroundJobs(
 		if (jobs.length === 0) return { text: "没有后台 subagent 任务。", isError: false };
 		return { text: `后台任务（${jobs.length}）：\n${jobs.map((job) => formatJob(job)).join("\n")}`, isError: false };
 	}
+	if (params.action === "tree") {
+		const jobs = listBackgroundJobs();
+		return { text: `后台任务树（${jobs.length}）：\n${formatTree(jobs)}`, isError: false };
+	}
 	const job = requireJob(params.jobId);
 	if (typeof job === "string") return { text: job, isError: true };
 	if (params.action === "status") {
@@ -84,6 +117,25 @@ export async function executeBackgroundJobs(
 				: `${job.id} 当前不是运行中状态（${job.status}）。`,
 			isError: !cancelled,
 		};
+	}
+	if (params.action === "message") {
+		if (!params.text?.trim()) return { text: "message 需要提供 text。", isError: true };
+		const added = addMailboxMessage(job.id, params.text.trim(), params.fromJobId);
+		if (!added) return { text: `未找到后台任务：${job.id}`, isError: true };
+		if (job.live) {
+			const live = sendLiveTask(job.id, params.text.trim());
+			if (live !== "not-live") {
+				return {
+					text: live === "steered" ? "已记录 mailbox 并向运行中的 live job 发送 steer。" : "已记录 mailbox 并在同一 session 启动下一轮。",
+					isError: false,
+				};
+			}
+		}
+		if (job.status === "running") {
+			const queued = queueBackgroundTask(job.id, params.text.trim());
+			if (queued === "queued") return { text: "已记录 mailbox 并排队到当前 job。", isError: false };
+		}
+		return { text: "已记录 mailbox；目标当前不在运行，可用 taskId 继续。", isError: false };
 	}
 	if (params.action === "send") {
 		if (!params.task?.trim()) return { text: "send 需要提供 task。", isError: true };
