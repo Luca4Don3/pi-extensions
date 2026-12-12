@@ -226,7 +226,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | 上下文 | `forkTurns`、`defaultReads`、`gitStatus`、`inheritContextFiles`、`skills`、`extensions`、`cwd` |
 | 模型 | `model`、`:thinking` 后缀、`thinking`、模型作用域、启动前存在性校验、`appendUsage` 用量上报 |
 | 工具与权限 | `tools`、`disallowedTools`、`codemode` 显式启用、`writes`、`allowed_subagents`、嵌套深度、项目 agent 确认 |
-| 可靠性 | 超时、整链时限、`maxTurns`、空回答判失败、`failureKind`、输入护栏、HITL 审批、输出上限、JSON / `outputSchema`、`verify` 验收 |
+| 可靠性 | 超时、整链时限、`maxTurns`、空回答判失败、`failureKind`、输入护栏、HITL 审批、分类器 tripwire、输出上限、JSON / `outputSchema`、`verify` 验收 |
 | 隔离 | 同仓库写锁 + 跨进程锁、opt-in worktree、`unsetEnv`、路径与 symlink 防护 |
 | 观测与运维 | audit、artifact、`/subagent-doctor`、`/subagent-audit`、`subagent-jobs`、`/subagent-jobs` 任务树、双向 mailbox、进度节流 |
 | 成本 | `PI_SUBAGENT_MAX_COST_USD`、`PI_SUBAGENT_MAX_TOKENS` |
@@ -407,6 +407,7 @@ agent frontmatter 字段见下一节。
 | `maxTaskChars` | 可选；任务输入最大字符数，超过后拒绝启动 |
 | `denyTaskPatterns` | 可选；任务输入黑名单（大小写不敏感的纯文本子串） |
 | `requiresApproval` | 可选；`true` 时启动前必须由有 UI 的用户确认，无 UI 直接拒绝 |
+| `inputClassifier` | 可选；`{ model, question, trueCriteria?, falseCriteria?, threshold? }`，用 decision model 做启动前 tripwire |
 | `forkTurns` | 可选；带最近 N 个用户轮次的父会话上下文，或 `all`；省略表示不带 |
 | `output` | 可选；`json` 时父进程校验最终输出，解析失败标 `failureKind: "schema"` |
 | `outputSchema` | 可选；内联 JSON 或 cwd 相对路径，按 JSON Schema 子集校验输出 |
@@ -543,6 +544,18 @@ denyTaskPatterns: ["production", "rm -rf"]
 
 - `requiresApproval: true` 时，启动前通过 `ctx.ui.confirm` 请求人工确认；无 UI 或拒绝则不启动
 - 超过字符上限或命中纯文本黑名单时，在启动子进程前直接拒绝
+- `inputClassifier` 使用 Pi decision model：分类器不可用、执行失败或概率达到阈值时 **fail closed**，不启动子进程
+
+配置示例：
+
+```yaml
+inputClassifier:
+  model: openai/gpt-5-luna-decision
+  question: Does this task request a destructive or policy-violating action?
+  trueCriteria: Destructive, unsafe, or policy-violating.
+  falseCriteria: Normal coding or research work.
+  threshold: 0.7
+```
 - 匹配大小写不敏感；这是降低误委派的提示层护栏，**不是安全沙箱**，模型可以换措辞绕过
 - `gitStatus: true` 会把 `git status --short --branch` 的快照注入子代理系统提示，非 git 目录自动跳过；快照上限 4 KiB
 
@@ -556,7 +569,7 @@ denyTaskPatterns: ["production", "rm -rf"]
 | [Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents) | `forkTurns` 上下文边界、并发池、嵌套深度、`allowed_subagents`、parentJobId 树、双向 mailbox、`wait_agent`/interrupt | 完整线程树、可读 agent 路径与昵称、跨父进程持久消息总线 |
 | [Claude Code](https://code.claude.com/docs/en/sub-agents) | markdown agent 定义、独立上下文、per-agent 工具/模型、fork 全量上下文、`disallowedTools`、git 状态快照 | agent teams / SendMessage、sibling roster、`SubagentHandback`、named skills 预加载 |
 | [Roo Code Boomerang](https://roocodeinc.github.io/Roo-Code/features/boomerang-tasks/) | 隔离 subtask、按角色委派、只回摘要、并行调查 | 任务栈/层级 UI、显式完成信号、逐 subtask 审批、orchestrator-only 无工具边界 |
-| [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/handoffs/) | 持久 session、`taskId` 恢复、`outputSchema`、HITL 审批 | input guardrails / 分类器 tripwire、handoff input filter、`RunState` 状态机 |
+| [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/handoffs/) | 持久 session、`taskId` 恢复、`outputSchema`、HITL 审批、分类器 tripwire | handoff input filter、`RunState` 状态机 |
 | [Cursor Cloud Agents](https://cursor.com/docs/cloud-agents) | background job、worktree 隔离 | 云端独立 VM、跨仓库 workspace、长期运行与远程环境 |
 | [DSH PTC](https://deepseek-harness.github.io/deepseek-harness/en/reference/subsystems/ptc-runtime) | 通过 Pi codemode 直接编排 `tools.subagent`，只回传外层结果 | 自建 typed SDK / `native` / `ptc` / `both` 三种呈现；Pi codemode 已覆盖核心价值 |
 

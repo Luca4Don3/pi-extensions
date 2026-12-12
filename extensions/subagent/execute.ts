@@ -296,6 +296,54 @@ export async function executeSubagent(
 				}
 			}
 
+			const classifyInput = async (agentName: string, task: string): Promise<string | undefined> => {
+				const config = agents.find((agent) => agent.name === agentName)?.inputClassifier;
+				if (!config) return undefined;
+				const slash = config.model.indexOf("/");
+				const provider = config.model.slice(0, slash);
+				const modelId = config.model.slice(slash + 1);
+				const registry = ctx.modelRegistry;
+				if (!registry?.getModelOfType || !registry.classify) {
+					return `agent ${agentName} 配置了 inputClassifier，但宿主没有 decision model API。`;
+				}
+				const model = registry.getModelOfType("classifier", provider, modelId);
+				if (!model) return `agent ${agentName} 的 inputClassifier 模型不存在：${config.model}`;
+				const result = await registry.classify(model, {
+					state: { agent: agentName, task },
+					questions: {
+						tripwire: {
+							type: "bool",
+							instructions: config.question,
+							criteria: {
+								true: config.trueCriteria ?? "The task asks for destructive, unsafe, or policy-violating actions.",
+								false: config.falseCriteria ?? "The task is a normal coding or research task.",
+							},
+						},
+					},
+				});
+				if (result.stopReason !== "stop") {
+					return `agent ${agentName} 的 inputClassifier 执行失败：${result.errorMessage ?? result.stopReason}`;
+				}
+				const answer = result.answers.tripwire;
+				if (!answer || answer.type !== "bool") {
+					return `agent ${agentName} 的 inputClassifier 返回了非 bool 结果。`;
+				}
+				if (answer.probability >= (config.threshold ?? 0.5)) {
+					return `agent ${agentName} 的任务被分类器 tripwire 拒绝（probability ${answer.probability.toFixed(3)}）。`;
+				}
+				return undefined;
+			};
+			for (const item of inputChecks) {
+				const classifierError = await classifyInput(item.agent, item.task);
+				if (classifierError) {
+					return {
+						content: [{ type: "text", text: classifierError }],
+						details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
+						isError: true,
+					};
+				}
+			}
+
 			// 信任边界：环境配置非法在使用前显式失败，不回显原值。
 			let hostTrustsProjectAgents = false;
 			try {
