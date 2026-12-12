@@ -36,10 +36,17 @@ test("支持 magpie.json 和 models.json 回退", () => {
 		assert.equal(readMagpieRemoteConfig({}, dir)?.baseUrl, "http://192.168.1.20:3425");
 		assert.equal(readMagpieRemoteConfig({}, dir)?.apiKey, "sk-file");
 
+		fs.rmSync(join(dir, "magpie.json"));
+		fs.writeFileSync(join(dir, "auth.json"), JSON.stringify({
+			magpie: { type: "api_key", key: "sk-auth", env: { MAGPIE_BASE_URL: "http://10.0.0.9:3425/v1" } },
+		}));
+		assert.equal(readMagpieRemoteConfig({}, dir)?.baseUrl, "http://10.0.0.9:3425");
+		assert.equal(readMagpieRemoteConfig({}, dir)?.source, "auth.json");
+		fs.rmSync(join(dir, "auth.json"));
+
 		fs.writeFileSync(join(dir, "models.json"), JSON.stringify({
 			providers: { magpie: { baseUrl: "https://magpie.example/v1", apiKey: "sk-model" } },
 		}));
-		fs.rmSync(join(dir, "magpie.json"));
 		const config = readMagpieRemoteConfig({}, dir);
 		assert.equal(config?.baseUrl, "https://magpie.example");
 		assert.equal(config?.source, "models.json");
