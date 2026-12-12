@@ -37,6 +37,7 @@ writeAgent("deny-inherit", "disallowedTools: [bash, codemode]\n");
 writeAgent("all-denied", "tools: read\ndisallowedTools: read\n");
 writeAgent("guarded", "tools: read\nmaxTaskChars: 20\ndenyTaskPatterns: [secret]\n");
 writeAgent("approval", "tools: read\nrequiresApproval: true\n");
+writeAgent("magpie-default", "tools: read\n");
 writeAgent(
 	"classified",
 	"tools: read\ninputClassifier:\n  model: test/classifier\n  question: Is this task unsafe?\n  threshold: 0.5\n",
@@ -354,5 +355,25 @@ test("inputClassifier tripwire 按分类器概率拒绝或放行", async () => {
 		assert.notEqual(allowed.isError, true);
 	} finally {
 		restore();
+	}
+});
+
+test("Magpie subagents 默认模型与思考等级作为回退", async () => {
+	const settingsPath = join(dir, "magpie-settings.json");
+	fs.writeFileSync(settingsPath, JSON.stringify({
+		subagents: { defaultModel: "magpie/group/fast", defaultThinking: "low" },
+	}));
+	const previous = process.env.PI_SUBAGENT_MAGPIE_SETTINGS;
+	process.env.PI_SUBAGENT_MAGPIE_SETTINGS = settingsPath;
+	const restore = withScript(argvScript);
+	try {
+		const r = await invoke("magpie-default");
+		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
+		assert.equal(argv[argv.indexOf("--model") + 1], "magpie/group/fast");
+		assert.equal(argv[argv.indexOf("--thinking") + 1], "low");
+	} finally {
+		restore();
+		if (previous === undefined) delete process.env.PI_SUBAGENT_MAGPIE_SETTINGS;
+		else process.env.PI_SUBAGENT_MAGPIE_SETTINGS = previous;
 	}
 });

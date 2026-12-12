@@ -61,6 +61,8 @@ export interface DoctorInput {
 	tagSummary?: { tag: string; agents: string[] }[];
 	/** 未声明 tags 的 agent。 */
 	untaggedAgents?: string[];
+	/** Magpie 的 Pi 子代理默认值。 */
+	magpie?: { defaultModel?: string; defaultThinking?: string; agentOverrides: number };
 }
 
 function formatBytes(bytes: number): string {
@@ -184,6 +186,11 @@ export function formatDoctorReport(input: DoctorInput): string {
 	}
 	if (input.untaggedAgents?.length) {
 		lines.push("", `无标签: ${input.untaggedAgents.join(", ")}`);
+	}
+	if (input.magpie) {
+		lines.push(
+			`- Magpie 子代理默认: model=${input.magpie.defaultModel ?? "(未设置)"}，thinking=${input.magpie.defaultThinking ?? "(未设置)"}，agentOverrides=${input.magpie.agentOverrides}`,
+		);
 	}
 	if (input.environment?.length) {
 		lines.push("", "环境:");

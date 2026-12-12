@@ -224,7 +224,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | 执行 | `single`、`parallel`（最多 8）、`chain`（`{previous}` / `{steps.id}`）、`background`、`taskId` 续聊、父子 job 层级、live RPC |
 | 选择 | 按 `agent` 或 `agentTags`；`user` / `project` / `both`；内置、用户、项目同优先级覆盖 |
 | 上下文 | `forkTurns`、`defaultReads`、`gitStatus`、`inheritContextFiles`、`skills`、`extensions`、`cwd` |
-| 模型 | `model`、`:thinking` 后缀、`thinking`、模型作用域、启动前存在性校验、`appendUsage` 用量上报 |
+| 模型 | `model`、`:thinking` 后缀、`thinking`、模型作用域、Magpie 子代理默认、启动前存在性校验、`appendUsage` 用量上报 |
 | 工具与权限 | `tools`、`disallowedTools`、`codemode` 显式启用、`writes`、`allowed_subagents`、嵌套深度、项目 agent 确认 |
 | 可靠性 | 超时、整链时限、`maxTurns`、空回答判失败、`failureKind`、输入护栏、HITL 审批、分类器 tripwire、输出上限、JSON / `outputSchema`、`verify` 验收 |
 | 隔离 | 同仓库写锁 + 跨进程锁、opt-in worktree、`unsetEnv`、路径与 symlink 防护 |
@@ -293,6 +293,26 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | `fromJobId` | `message` / `wait_agent` 可选；记录或筛选消息来源 |
 | `afterTs` | `inbox` / `wait_agent` 可选；只返回此时间戳之后的消息 |
 | `timeoutMs` | `wait` 超时，默认 5 分钟，100 ms–10 分钟 |
+
+Magpie 适配（可选）：读取 Pi `settings.json` 中的 `subagents` 配置（与 Magpie / pi-subagents 使用同一字段）：
+
+```json
+{
+  "subagents": {
+    "defaultModel": "magpie/group/fast",
+    "defaultThinking": "low",
+    "agentOverrides": {
+      "reviewer": { "model": "magpie/group/review", "thinking": "high" }
+    }
+  }
+}
+```
+
+- 只作为**回退默认值**，不写回配置，不默认启用
+- 优先级：调用参数 `model/thinking` > agent 显式 `model` > `agentOverrides` > `defaultModel/defaultThinking` > 父会话模型
+- `agent.model: inherit` 跳过 Magpie 默认，明确继承父会话
+- 路由组需要已被 Magpie 暴露到 Pi 的 `models.json`，否则启动前模型校验会拒绝
+- 没有 `subagents` 配置时行为完全不变
 
 `model` 接受 `provider/id`，可带 `:thinking` 后缀，用于覆盖本次调用的模型；`thinking` 按任务指定思考等级，优先于模型后缀。两者都可以放在 single 顶层、`tasks[]` 或 `chain[]` 的每一项里。省略时继承主会话模型，思考等级按角色取保守默认（侦查 `low`，其他 `medium`），且任何取值都不得超过主会话当前等级；越界会在启动子进程前显式失败，不会等到链式执行中途才报错。
 
@@ -375,6 +395,7 @@ worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree:
 | `PI_SUBAGENT_JOB_DIR` | 系统临时目录 | 后台 job 元数据与子 session 根目录 |
 | `PI_SUBAGENT_JOB_ID` | 未设置 | 当前后台 job ID，由插件写入子进程，供嵌套 job 建立父子关系 |
 | `PI_SUBAGENT_JOB_MAX_AGE_DAYS` | `7` | 已完成后台 job 的保留天数 |
+| `PI_SUBAGENT_MAGPIE_SETTINGS` | 未设置 | 覆盖读取 Magpie 子代理设置的 `settings.json` 路径 |
 
 agent frontmatter 字段见下一节。
 
