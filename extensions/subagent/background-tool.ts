@@ -42,12 +42,31 @@ function formatJob(job: BackgroundJob, includeOutput = false): string {
 	if (job.worktreeBranch) lines.push("", `worktree branch: ${job.worktreeBranch}`);
 	if (job.worktreeMergeCommand) lines.push(`merge: ${job.worktreeMergeCommand}`);
 	const mailbox = readMailboxMessages(job.id);
-	const mailboxMessages = mailbox.length > 0 ? mailbox : job.mailbox.map((message) => ({ ...message, id: "", from: message.from ?? "parent" }));
+	const mailboxMessages = mailbox.length > 0
+		? mailbox
+		: job.mailbox.map((message) => ({
+			...message,
+			id: "",
+			from: message.from ?? "parent",
+			kind: undefined,
+			questionId: undefined,
+			replyTo: undefined,
+		}));
 	if (mailboxMessages.length > 0) {
 		lines.push("", `mailbox (${mailboxMessages.length}):`);
 		for (const message of mailboxMessages.slice(-5)) {
 			lines.push(`- ${message.from}: ${message.text.replace(/\s+/g, " ").slice(0, 160)}`);
 		}
+	}
+	const questions = mailboxMessages.filter((message) => message.kind === "question");
+	const replied = new Set(
+		mailboxMessages
+			.filter((message) => message.kind === "reply" && message.replyTo)
+			.map((message) => message.replyTo),
+	);
+	const pending = questions.filter((message) => message.questionId && !replied.has(message.questionId));
+	if (pending.length > 0) {
+		lines.push("", `待回复问题 (${pending.length}): ${pending.map((message) => message.questionId).join(", ")}`);
 	}
 	return lines.join("\n");
 }
@@ -69,7 +88,15 @@ export function formatJobTree(jobs: readonly BackgroundJob[]): string {
 			const handback = job.status === "completed" && job.resultText
 				? ` · ${job.resultText.replace(/\s+/g, " ").slice(0, 80)}`
 				: "";
-			lines.push(`${"  ".repeat(depth)}- ${job.id} · ${job.agent} · ${statusLabel(job)} · ${job.task.replace(/\s+/g, " ").slice(0, 60)}${handback}`);
+			const mailbox = readMailboxMessages(job.id);
+			const replies = new Set(
+				mailbox.filter((message) => message.kind === "reply" && message.replyTo).map((message) => message.replyTo),
+			);
+			const pendingQuestions = mailbox.filter(
+				(message) => message.kind === "question" && message.questionId && !replies.has(message.questionId),
+			).length;
+			const questionMark = pendingQuestions > 0 ? ` · 待回复=${pendingQuestions}` : "";
+			lines.push(`${"  ".repeat(depth)}- ${job.id} · ${job.agent} · ${statusLabel(job)} · ${job.task.replace(/\s+/g, " ").slice(0, 60)}${questionMark}${handback}`);
 			walk(job.id, depth + 1, seen);
 		}
 	};

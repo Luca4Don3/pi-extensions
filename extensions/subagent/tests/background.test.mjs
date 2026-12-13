@@ -361,6 +361,15 @@ test("后台子代理提问会通知父代理，reply 后任务继续", async ()
 		assert.ok(question, "没有收到 supervisor 提问通知");
 		assert.equal(question.message.details.jobId, jobId);
 		assert.equal(question.message.details.questionId, "call-notify");
+		mailboxModule.appendMailboxMessage(jobId, {
+			from: jobId,
+			to: "parent",
+			text: "请批准",
+			kind: "question",
+			questionId: "call-notify",
+		});
+		const waiting = await jobs({ action: "status", jobId });
+		assert.match(waiting.content[0].text, /待回复问题/);
 		const replied = await jobs({ action: "reply", jobId, replyTo: "call-notify", text: "批准" });
 		assert.equal(replied.isError, false);
 		const done = await jobs({ action: "wait", jobId, timeoutMs: 3000 });

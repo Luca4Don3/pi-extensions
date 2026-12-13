@@ -169,3 +169,25 @@ test("doctor 显示 codemode 状态", () => {
 	assert.match(report, /legacy \(user\).*codemode=off/);
 	assert.doesNotMatch(report, /planner \(builtin\).*codemode=/);
 });
+
+test("Magpie provider 覆盖与上游共存出现在报告里", () => {
+	const report = formatDoctorReport({
+		cwd: "/repo",
+		agents: [],
+		projectAgentsDir: null,
+		maxConcurrency: { raw: undefined, effective: 4, active: 0, queued: 0 },
+		depth: { current: 0, max: 2 },
+		artifacts: { root: "/tmp/x", sessions: 0, files: 0, bytes: 0 },
+		magpie: {
+			defaultModel: "group/fast",
+			defaultProvider: "magpie",
+			defaultThinking: "low",
+			agentOverrides: 2,
+			providerOverrides: 3,
+		},
+		upstream: { source: "/home/u/.pi/agent/settings.json: packages (npm:pi-subagents)" },
+	});
+	assert.match(report, /provider=magpie/);
+	assert.match(report, /providerOverrides=3/);
+	assert.match(report, /上游 pi-subagents 同时安装/);
+});
