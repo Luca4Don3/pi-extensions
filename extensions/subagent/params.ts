@@ -194,13 +194,20 @@ export const BackgroundJobsParams = Type.Object({
 		"inbox",
 		"wait_agent",
 		"close",
+		"reply",
 	] as const, {
-		description: "list: 列出任务；status: 查看一个任务；wait: 等待完成；cancel: 请求取消。",
+		description: "list: 列出任务；status: 查看一个任务；wait: 等待完成；cancel: 请求取消；reply: 回复子代理的 contact_supervisor 提问。",
 	}),
 	jobId: Type.Optional(Type.String({ minLength: 1, description: "后台任务 ID（status/wait/cancel/send 必填）" })),
 	task: Type.Optional(Type.String({ minLength: 1, description: "send 时要排队到当前运行任务之后的任务" })),
 	text: Type.Optional(Type.String({ minLength: 1, description: "message 时要发送给目标 job 的文本" })),
 	fromJobId: Type.Optional(Type.String({ minLength: 1, description: "message/wait_agent 的来源 job ID（可选）" })),
+	replyTo: Type.Optional(
+		Type.String({
+			minLength: 1,
+			description: "reply 时要回复的问题 ID（来自子代理提问通知的 questionId）",
+		}),
+	),
 	afterTs: Type.Optional(Type.Number({ description: "inbox 只返回此时间戳之后的消息" })),
 	timeoutMs: Type.Optional(
 		Type.Number({
@@ -221,3 +228,24 @@ export const SubagentMessageParams = Type.Object({
 export const SubagentInboxParams = Type.Object({
 	afterTs: Type.Optional(Type.Number({ description: "只返回此时间戳之后的消息" })),
 });
+
+export const ContactSupervisorParams = Type.Object({
+	question: Type.String({
+		minLength: 1,
+		description: "要问父代理的问题；请写清阻塞点、已尝试的方案和需要的决定。",
+	}),
+	context: Type.Optional(
+		Type.String({
+			description: "可选的补充上下文（错误、选项、相关文件路径），父代理回复时会看到。",
+		}),
+	),
+	timeoutMs: Type.Optional(
+		Type.Number({
+			minimum: 100,
+			maximum: 600_000,
+			description: "等待父代理回复的超时毫秒数，默认 600000（10 分钟）。",
+		}),
+	),
+});
+
+export type ContactSupervisorParamsType = Static<typeof ContactSupervisorParams>;

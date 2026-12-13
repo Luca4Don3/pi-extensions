@@ -27,6 +27,9 @@ export interface MailboxMessage {
 	to?: string;
 	text: string;
 	ts: number;
+	kind?: "message" | "question" | "reply";
+	questionId?: string;
+	replyTo?: string;
 }
 
 function safeId(value: string): string {
@@ -44,7 +47,7 @@ export function mailboxDirectory(jobId: string, env: NodeJS.ProcessEnv = process
 
 export function appendMailboxMessage(
 	jobId: string,
-	input: { from: string; to?: string; text: string },
+	input: { from: string; to?: string; text: string; kind?: MailboxMessage["kind"]; questionId?: string; replyTo?: string },
 	env: NodeJS.ProcessEnv = process.env,
 ): MailboxMessage {
 	const dir = mailboxDirectory(jobId, env);
@@ -55,6 +58,9 @@ export function appendMailboxMessage(
 		to: input.to,
 		text: input.text,
 		ts: nextMessageTs(),
+		...(input.kind ? { kind: input.kind } : {}),
+		...(input.questionId ? { questionId: input.questionId } : {}),
+		...(input.replyTo ? { replyTo: input.replyTo } : {}),
 	};
 	fs.writeFileSync(path.join(dir, `${message.ts}-${message.id}.json`), JSON.stringify(message), {
 		encoding: "utf8",
@@ -107,6 +113,26 @@ export async function waitForMailboxMessage(
 			.filter((message) => message.ts > after)
 			.find((message) => !options.from || message.from === options.from);
 		if (found) return found;
+		await new Promise((resolve) => setTimeout(resolve, pollMs));
+	}
+	return undefined;
+}
+
+/** 等待父代理对某条 supervisor 问题的回复。 */
+export async function waitForSupervisorReply(
+	jobId: string,
+	questionId: string,
+	options: { timeoutMs?: number; pollMs?: number; signal?: AbortSignal } = {},
+): Promise<MailboxMessage | undefined> {
+	const timeoutMs = Math.max(100, options.timeoutMs ?? 600_000);
+	const pollMs = Math.max(50, options.pollMs ?? 200);
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (options.signal?.aborted) return undefined;
+		const reply = readMailboxMessages(jobId).find(
+			(message) => message.kind === "reply" && message.replyTo === questionId,
+		);
+		if (reply) return reply;
 		await new Promise((resolve) => setTimeout(resolve, pollMs));
 	}
 	return undefined;

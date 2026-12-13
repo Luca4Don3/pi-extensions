@@ -16,12 +16,23 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { cleanupArtifacts } from "./artifact.js";
 import { registerAuditCommand, registerDoctorCommand, registerJobsCommand } from "./commands.js";
 import { executeSubagent } from "./execute.js";
-import { BackgroundJobsParams, SubagentInboxParams, SubagentMessageParams, SubagentParams } from "./params.js";
+import {
+	BackgroundJobsParams,
+	ContactSupervisorParams,
+	SubagentInboxParams,
+	SubagentMessageParams,
+	SubagentParams,
+} from "./params.js";
 import { renderCall, renderResult } from "./render.js";
 import { executeBackgroundJobs } from "./background-tool.js";
 import { cancelAllBackgroundJobs } from "./background.js";
 import { stopAllLiveSessions } from "./live-runner.js";
-import { appendMailboxMessage, MAILBOX_JOB_ID_ENV, readMailboxMessages } from "./mailbox.js";
+import {
+	appendMailboxMessage,
+	MAILBOX_JOB_ID_ENV,
+	readMailboxMessages,
+	waitForSupervisorReply,
+} from "./mailbox.js";
 import { listBackgroundJobs } from "./background.js";
 import { detectUpstreamPiSubagents } from "./upstream.js";
 
@@ -54,7 +65,7 @@ export default function (pi: ExtensionAPI) {
 			"Use it when the raw output would flood your context and you will not need the details later (repo-wide recon, long command output, multi-file search), when several genuinely independent investigations can run at once, or when you want a focused review/plan pass.",
 			"Do it yourself when the change is local to a file you already know, the answer is already in your context, the step needs the user's confirmation, or delegation would just add a round trip.",
 			"",
-			"Cost: each call spawns a separate pi process that cannot see your conversation unless you set forkTurns to include a bounded snapshot of recent parent text, so the task must normally be self-contained; the reply is a compressed summary and startup adds latency.",
+			"Cost: each call spawns a separate pi process that cannot see your conversation unless you set forkTurns to include a bounded snapshot of recent parent text, so the task must be self-contained; the reply is a compressed summary and startup adds latency.",
 			"",
 			"Modes: single (agent + task), parallel (tasks array), chain (sequential with {previous} placeholder).",
 			"",
@@ -91,7 +102,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Subagent Jobs",
 		description: [
 			"Inspect or control background subagents started with subagent background:true.",
-			"Actions: list, status, wait, cancel. Use wait only when you need the result before continuing; otherwise rely on the completion notification.",
+			"Actions: list, tree, graph, status, wait, cancel, interrupt, send, message, inbox, wait_agent, close, reply. Use wait only when you need the result before continuing; otherwise rely on the completion notification. Reply when a child asks through contact_supervisor.",
 		].join("\n"),
 		promptSnippet: "Inspect, wait for, or cancel background subagents",
 		promptGuidelines: [
@@ -104,6 +115,60 @@ export default function (pi: ExtensionAPI) {
 				content: [{ type: "text" as const, text: result.text }],
 				details: { action: params.action, jobId: params.jobId },
 				isError: result.isError,
+			};
+		},
+	});
+
+	pi.registerTool({
+		name: "contact_supervisor",
+		label: "Contact Supervisor",
+		description: [
+			"Ask the parent agent a blocking question and wait for its reply.",
+			"Only available inside a non-live background subagent. Use it when you genuinely need a decision, missing context, or approval that you cannot infer from the task.",
+			"State the blocker, what you already tried, and the options; the parent sees the question in a notification and answers through subagent-jobs reply.",
+		].join("\n"),
+		parameters: ContactSupervisorParams,
+		execute: async (toolCallId, params, signal) => {
+			const jobId = process.env[MAILBOX_JOB_ID_ENV]?.trim();
+			if (!jobId) {
+				return {
+					content: [{ type: "text" as const, text: "contact_supervisor 只能在普通后台子代理中使用；前台或 live 子代理无法在轮内等待父代理。" }],
+					details: { jobId: "", questionId: "", replyId: "" },
+					isError: true,
+				};
+			}
+			if (process.env.PI_SUBAGENT_SUPERVISOR_DISABLED === "1") {
+				return {
+					content: [{ type: "text" as const, text: "当前子代理（live 会话）不支持 contact_supervisor；请直接在结果中说明阻塞点。" }],
+					details: { jobId, questionId: "", replyId: "" },
+					isError: true,
+				};
+			}
+			const questionId = toolCallId || `question-${Date.now()}`;
+			const text = params.context?.trim()
+				? `${params.question.trim()}\n\n上下文：${params.context.trim()}`
+				: params.question.trim();
+			appendMailboxMessage(jobId, {
+				from: jobId,
+				to: "parent",
+				text,
+				kind: "question",
+				questionId,
+			});
+			const reply = await waitForSupervisorReply(jobId, questionId, {
+				timeoutMs: params.timeoutMs ?? 600_000,
+				signal,
+			});
+			if (!reply) {
+				return {
+					content: [{ type: "text" as const, text: "等待父代理回复超时；请继续可独立完成的部分，或在最终结果中说明阻塞点。" }],
+					details: { jobId, questionId, replyId: "" },
+					isError: true,
+				};
+			}
+			return {
+				content: [{ type: "text" as const, text: `父代理回复：${reply.text}` }],
+				details: { jobId, questionId, replyId: reply.id },
 			};
 		},
 	});

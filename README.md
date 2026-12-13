@@ -240,7 +240,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | 工具与权限 | `tools`、`disallowedTools`、`codemode` 显式启用、`writes`、`allowed_subagents`、嵌套深度、项目 agent 确认 |
 | 可靠性 | 超时、整链时限、`maxTurns`、空回答判失败、`failureKind`、输入护栏、HITL 审批、分类器 tripwire、输出上限、JSON / `outputSchema`、`verify` 验收 |
 | 隔离 | 同仓库写锁 + 跨进程锁、opt-in worktree、`unsetEnv`、路径与 symlink 防护 |
-| 观测与运维 | audit、artifact、`/subagent-doctor`、`/subagent-audit`、`subagent-jobs`、`/subagent-jobs` 任务树、双向 mailbox、进度节流 |
+| 观测与运维 | audit、artifact、`/subagent-doctor`、`/subagent-audit`、`subagent-jobs`、`/subagent-jobs` 任务树、双向 mailbox、Supervisor Q&A、进度节流 |
 | 成本 | `PI_SUBAGENT_MAX_COST_USD`、`PI_SUBAGENT_MAX_TOKENS` |
 
 三种前台模式：
@@ -298,10 +298,11 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 | 参数 | 说明 |
 | --- | --- |
-| `action` | `list` / `tree` / `graph` / `status` / `wait` / `cancel` / `interrupt` / `send` / `message` / `inbox` / `wait_agent` / `close` |
+| `action` | `list` / `tree` / `graph` / `status` / `wait` / `cancel` / `interrupt` / `send` / `message` / `inbox` / `wait_agent` / `close` / `reply` |
 | `jobId` | `status` / `wait` / `cancel` / `interrupt` / `send` 必填 |
 | `task` | `send` 必填；当前 run 完成后继续执行 |
-| `text` | `message` 必填；写入目标 job 的 mailbox |
+| `text` | `message` / `reply` 必填；写入目标 job 的 mailbox |
+| `replyTo` | `reply` 必填；子代理提问通知里的 `questionId` |
 | `fromJobId` | `message` / `wait_agent` 可选；记录或筛选消息来源 |
 | `afterTs` | `inbox` / `wait_agent` 可选；只返回此时间戳之后的消息 |
 | `timeoutMs` | `wait` 超时，默认 5 分钟，100 ms–10 分钟 |
@@ -553,6 +554,25 @@ agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文�
 - `live: true` 使用 `pi --mode rpc` 长连接，支持运行中 steer；写任务每轮持有写锁，verify 和 JSON 输出契约按轮执行
 - live worktree 在 `subagent-jobs close` 或会话退出时提交改动并返回 `pi-agent-*` 分支；会话退出会等待收尾完成，不 close 会保持工作树占用
 - live 子进程在后台保留，父会话退出时统一停止；RPC 进程不跨父进程重启接管
+
+### 子代理提问（Supervisor Q&A）
+
+普通后台子代理遇到无法自行决定的问题时，可以调用 `contact_supervisor` 阻塞等待父代理：
+
+```json
+{ "question": "是否保留旧的配置字段？", "context": "删除会破坏已有用户配置。" }
+```
+
+父会话会收到 `subagent-question` 通知，里面带 `jobId` 和 `questionId`；用 `subagent-jobs` 回复：
+
+```json
+{ "action": "reply", "jobId": "bg-...", "replyTo": "<questionId>", "text": "保留，并标记为 deprecated" }
+```
+
+- 仅普通后台 `single` 支持；前台子代理在父工具调用内阻塞，live 会话在轮末才回读消息，二者都无法在轮内转发问题，调用会直接报错
+- 子代理显式 `tools` 列表会自动补上 `contact_supervisor`（`extensions: none` 或 `disallowedTools` 拒绝时除外）
+- 默认等待 10 分钟，可用 `timeoutMs` 调整；等待期间不取消子代理
+- 回复写入同一文件 mailbox，子代理轮询到后继续；父代理重启会丢失未回复的问题
 
 ### 父会话上下文（forkTurns）
 

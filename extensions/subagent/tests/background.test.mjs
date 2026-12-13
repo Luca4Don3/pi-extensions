@@ -12,6 +12,7 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url);
 const indexModule = await jiti.import(new URL("../index.ts", import.meta.url).pathname);
 const backgroundModule = await jiti.import(new URL("../background.ts", import.meta.url).pathname);
+const mailboxModule = await jiti.import(new URL("../mailbox.ts", import.meta.url).pathname);
 
 const dir = fs.mkdtempSync(join(resolve(".temp"), "subagent-background-"));
 process.env.PI_SUBAGENT_JOB_DIR = join(dir, "jobs");
@@ -38,8 +39,10 @@ indexModule.default({
 });
 const subagentTool = tools.find((tool) => tool.name === "subagent");
 const jobsTool = tools.find((tool) => tool.name === "subagent-jobs");
+const contactTool = tools.find((tool) => tool.name === "contact_supervisor");
 assert.ok(subagentTool);
 assert.ok(jobsTool);
+assert.ok(contactTool);
 
 const ctx = {
 	cwd: dir,
@@ -295,5 +298,74 @@ test("子代理可通过 mailbox 工具回传消息，父代理可 inbox/wait_ag
 	} finally {
 		if (previous === undefined) delete process.env.PI_SUBAGENT_JOB_ID;
 		else process.env.PI_SUBAGENT_JOB_ID = previous;
+	}
+});
+
+test("contact_supervisor 写入问题并等待父代理 reply", async () => {
+	const jobId = "bg-supervisor-direct";
+	const previous = process.env.PI_SUBAGENT_JOB_ID;
+	process.env.PI_SUBAGENT_JOB_ID = jobId;
+	try {
+		setTimeout(() => {
+			mailboxModule.appendMailboxMessage(jobId, {
+				from: "parent",
+				to: jobId,
+				text: "批准",
+				kind: "reply",
+				replyTo: "call-direct",
+			});
+		}, 50);
+		const result = await contactTool.execute(
+			"call-direct",
+			{ question: "可以继续吗？" },
+			undefined,
+			undefined,
+			ctx,
+		);
+		assert.match(result.content[0].text, /批准/);
+		assert.equal(result.details.questionId, "call-direct");
+	} finally {
+		if (previous === undefined) delete process.env.PI_SUBAGENT_JOB_ID;
+		else process.env.PI_SUBAGENT_JOB_ID = previous;
+	}
+});
+
+test("后台子代理提问会通知父代理，reply 后任务继续", async () => {
+	const restore = withScript(`
+		console.log(JSON.stringify({
+			type: "message_end",
+			message: {
+				role: "assistant",
+				content: [{ type: "toolCall", id: "call-notify", name: "contact_supervisor", arguments: { question: "请批准" } }],
+				usage: { input: 1 },
+				stopReason: "toolUse",
+			},
+		}));
+		setTimeout(() => {
+			console.log(JSON.stringify({
+				type: "message_end",
+				message: { role: "assistant", content: [{ type: "text", text: "继续完成" }], usage: { input: 1 }, stopReason: "stop" },
+			}));
+		}, 300);
+	`);
+	try {
+		const before = notifications.length;
+		const started = await invoke({ background: true });
+		const jobId = /bg-[a-z0-9]+/.exec(started.content[0].text)?.[0];
+		assert.ok(jobId);
+		let question;
+		for (let i = 0; i < 40 && !question; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			question = notifications.slice(before).find((item) => item.message?.customType === "subagent-question");
+		}
+		assert.ok(question, "没有收到 supervisor 提问通知");
+		assert.equal(question.message.details.jobId, jobId);
+		assert.equal(question.message.details.questionId, "call-notify");
+		const replied = await jobs({ action: "reply", jobId, replyTo: "call-notify", text: "批准" });
+		assert.equal(replied.isError, false);
+		const done = await jobs({ action: "wait", jobId, timeoutMs: 3000 });
+		assert.match(done.content[0].text, /继续完成/);
+	} finally {
+		restore();
 	}
 });
