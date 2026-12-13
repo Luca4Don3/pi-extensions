@@ -180,6 +180,21 @@ export async function executeBackgroundJobs(
 			isError: !cancelled,
 		};
 	}
+	if (params.action === "reply") {
+		if (!params.replyTo?.trim()) return { text: "reply 需要提供 replyTo（问题 ID）。", isError: true };
+		if (!params.text?.trim()) return { text: "reply 需要提供 text。", isError: true };
+		const message = appendMailboxMessage(job.id, {
+			from: "parent",
+			to: job.id,
+			text: params.text.trim(),
+			kind: "reply",
+			replyTo: params.replyTo.trim(),
+		});
+		return {
+			text: `已回复 ${job.id} 的问题 ${params.replyTo.trim()}（${message.id}）。子代理会继续运行。`,
+			isError: false,
+		};
+	}
 	if (params.action === "message") {
 		if (!params.text?.trim()) return { text: "message 需要提供 text。", isError: true };
 		const added = addMailboxMessage(job.id, params.text.trim(), params.fromJobId);
@@ -259,5 +274,35 @@ export function notifyBackgroundJob(pi: ExtensionAPI, job: BackgroundJob): void 
 		).catch(() => {});
 	} catch {
 		// 通知失败不影响任务结果；仍可通过 subagent-jobs 查询。
+	}
+}
+
+/** 子代理通过 contact_supervisor 提问时，给父会话发一条可回复的通知。 */
+export function notifySupervisorQuestion(
+	pi: ExtensionAPI,
+	job: BackgroundJob,
+	question: { questionId: string; question: string },
+): void {
+	if (typeof pi.sendMessage !== "function") return;
+	const text = [
+		`[子代理 ${job.id} · ${job.agent} 提问]`,
+		question.question,
+		"",
+		`回复：subagent-jobs({ "action": "reply", "jobId": "${job.id}", "replyTo": "${question.questionId}", "text": "..." })`,
+	].join("\n");
+	try {
+		void Promise.resolve(
+			pi.sendMessage(
+				{
+					customType: "subagent-question",
+					content: text,
+					display: true,
+					details: { jobId: job.id, questionId: question.questionId, agent: job.agent },
+				},
+				{ triggerTurn: true, deliverAs: "followUp" },
+			),
+		).catch(() => {});
+	} catch {
+		// 通知失败不影响子代理等待；仍可用 subagent-jobs status 查看。
 	}
 }

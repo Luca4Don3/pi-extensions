@@ -97,6 +97,8 @@ function toolArguments(agent: AgentConfig, requestedCodemode?: boolean): string[
 		if (codemodeEnabled) args.push("--tools", "+codemode");
 	}
 	if (!codemodeEnabled) exclude.add("codemode");
+	// live 无法在轮内转发 supervisor 提问。
+	exclude.add("contact_supervisor");
 	if (exclude.size > 0 && !(agent.tools && agent.tools.length === 0)) {
 		args.push("--exclude-tools", [...exclude].join(","));
 	}
@@ -262,6 +264,9 @@ function cleanup(session: LiveSession): void {
 export async function startLiveSession(input: LiveInput, callbacks: LiveCallbacks): Promise<LiveSession> {
 	const { args, tempDir, tempPromptPath } = await buildArgs(input);
 	const env = buildChildEnvironment(input.agent, readSubagentDepth(), process.env, input.jobId);
+	// live 会话在当前轮结束后才回读消息，无法在轮内转发 supervisor 提问；
+	// 明确禁用，避免子代理调用后一直等待。
+	env.PI_SUBAGENT_SUPERVISOR_DISABLED = "1";
 	const cliPath = process.env.PI_SUBAGENT_RPC_CLI?.trim() || process.argv[1] || undefined;
 	const client = new RpcClient({
 		cwd: input.cwd,

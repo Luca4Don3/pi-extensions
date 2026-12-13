@@ -195,6 +195,16 @@ async function runSingleAgentUnqueued(
 		let tools = agent.tools.filter((tool) => !deniedTools.has(tool));
 		if (codemodeEnabled && !tools.includes("codemode")) tools = [...tools, "codemode"];
 		else if (codemode === false) tools = tools.filter((tool) => tool !== "codemode");
+		// 普通后台子代理需要 contact_supervisor 才能向父代理提问；显式 tools
+		// 列表不应把它挡掉。前台没有 jobId，不注入。
+		if (
+			controls.jobId &&
+			agent.extensions !== "none" &&
+			!deniedTools.has("contact_supervisor") &&
+			!tools.includes("contact_supervisor")
+		) {
+			tools = [...tools, "contact_supervisor"];
+		}
 		if (tools.length > 0) args.push("--tools", tools.join(","));
 		else args.push("--no-tools");
 	} else if (agent.tools) {
@@ -393,6 +403,7 @@ async function runSingleAgentUnqueued(
 			};
 
 			const seenToolCallIds = new ToolIdBuffer();
+			const seenSupervisorCalls = new Set<string>();
 			const messages = new MessageBuffer(currentResult.messages);
 			const stderr = new TailBuffer();
 			const syncLimits = () => {
@@ -436,6 +447,23 @@ async function runSingleAgentUnqueued(
 
 					if (msg.role === "assistant") {
 						accumulateUsage(currentResult.usage, msg.usage);
+						if (controls.onSupervisorQuestion && Array.isArray(msg.content)) {
+							for (const block of msg.content as any[]) {
+								if (block?.type !== "toolCall" || block.name !== "contact_supervisor") continue;
+								const questionId = typeof block.id === "string" ? block.id : "";
+								if (!questionId || seenSupervisorCalls.has(questionId)) continue;
+								seenSupervisorCalls.add(questionId);
+								const question = typeof block.arguments?.question === "string"
+									? block.arguments.question.trim()
+									: "";
+								if (!question) continue;
+								try {
+									controls.onSupervisorQuestion({ questionId, question });
+								} catch {
+									// 通知失败不阻断子进程输出解析。
+								}
+							}
+						}
 						if (maxTurns && currentResult.usage.turns > maxTurns && !turnsExceeded) {
 							turnsExceeded = true;
 							currentResult.stopReason = "turns";

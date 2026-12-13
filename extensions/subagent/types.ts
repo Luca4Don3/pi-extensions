@@ -102,6 +102,8 @@ export interface RunControls {
 	session?: { id: string; dir: string };
 	/** 当前后台 job ID；写入子进程环境，供嵌套 job 建立父子关系。 */
 	jobId?: string;
+	/** 子代理调用 contact_supervisor 时的通知回调（仅普通后台 job）。 */
+	onSupervisorQuestion?: (question: { questionId: string; question: string }) => void;
 }
 
 /**

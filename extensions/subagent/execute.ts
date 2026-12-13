@@ -43,7 +43,7 @@ import {
 	type BackgroundJob,
 	takeQueuedTask,
 } from "./background.js";
-import { notifyBackgroundJob } from "./background-tool.js";
+import { notifyBackgroundJob, notifySupervisorQuestion } from "./background-tool.js";
 import { appendAudit, shouldPersistOutput, writeArtifact } from "./artifact.js";
 import { markBackgroundRunning, recordBackgroundWorktree } from "./background.js";
 import { startLiveSession } from "./live-runner.js";
@@ -545,6 +545,8 @@ export async function executeSubagent(
 					parentContext: getForkContext(agentName, params.forkTurns),
 					session: { id: job.sessionId, dir: job.sessionDir },
 					jobId: job.id,
+					onSupervisorQuestion: ({ questionId, question }: { questionId: string; question: string }) =>
+						notifySupervisorQuestion(pi, job, { questionId, question }),
 				};
 				job.promise = runSingleAgent(
 					ctx.cwd,
