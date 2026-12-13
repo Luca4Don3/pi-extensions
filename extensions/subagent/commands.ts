@@ -12,6 +12,7 @@ import { lintAgents } from "./lint.js";
 import { MAGPIE_ROUTING_ENV, magpieRoutingEnabled, readMagpieSubagentSettings } from "./magpie-config.js";
 import { checkModel } from "./model-check.js";
 import { MODEL_SCOPE_ENV, resolveModelScope } from "./model-scope.js";
+import { detectUpstreamPiSubagents } from "./upstream.js";
 
 export function registerDoctorCommand(pi: ExtensionAPI): void {
 	pi.registerCommand("subagent-doctor", {
@@ -39,6 +40,7 @@ export function registerDoctorCommand(pi: ExtensionAPI): void {
 				.sort((a, b) => b.agents.length - a.agents.length || a.tag.localeCompare(b.tag));
 			const untaggedAgents = discovery.agents.filter((agent) => !agent.tags?.length).map((agent) => agent.name);
 			const magpieEnabled = magpieRoutingEnabled();
+			const upstream = detectUpstreamPiSubagents(ctx.cwd);
 			const magpieSettings = magpieEnabled ? readMagpieSubagentSettings() : undefined;
 			const registryModels = ctx.modelRegistry?.getAll?.() ?? [];
 			const candidates = registryModels.map((model) => ({ provider: model.provider, id: model.id }));
@@ -71,10 +73,14 @@ export function registerDoctorCommand(pi: ExtensionAPI): void {
 				magpie: magpieSettings
 					? {
 						defaultModel: magpieSettings.defaultModel,
+						defaultProvider: magpieSettings.defaultProvider,
 						defaultThinking: magpieSettings.defaultThinking,
 						agentOverrides: Object.keys(magpieSettings.agentOverrides).length,
+						providerOverrides: Object.values(magpieSettings.agentOverridesByProvider)
+							.reduce((total, overrides) => total + Object.keys(overrides).length, 0),
 					}
 					: undefined,
+				upstream: upstream.found ? { source: upstream.source } : undefined,
 				environment: [
 					{
 						key: MAX_CONCURRENCY_ENV,

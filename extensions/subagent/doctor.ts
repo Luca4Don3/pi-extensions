@@ -62,7 +62,15 @@ export interface DoctorInput {
 	/** 未声明 tags 的 agent。 */
 	untaggedAgents?: string[];
 	/** Magpie 的 Pi 子代理默认值。 */
-	magpie?: { defaultModel?: string; defaultThinking?: string; agentOverrides: number };
+	magpie?: {
+		defaultModel?: string;
+		defaultProvider?: string;
+		defaultThinking?: string;
+		agentOverrides: number;
+		providerOverrides: number;
+	};
+	/** 同时安装的上游 pi-subagents。 */
+	upstream?: { source?: string };
 }
 
 function formatBytes(bytes: number): string {
@@ -189,8 +197,11 @@ export function formatDoctorReport(input: DoctorInput): string {
 	}
 	if (input.magpie) {
 		lines.push(
-			`- Magpie 子代理默认: model=${input.magpie.defaultModel ?? "(未设置)"}，thinking=${input.magpie.defaultThinking ?? "(未设置)"}，agentOverrides=${input.magpie.agentOverrides}`,
+			`- Magpie 子代理默认: model=${input.magpie.defaultModel ?? "(未设置)"}，provider=${input.magpie.defaultProvider ?? "(未设置)"}，thinking=${input.magpie.defaultThinking ?? "(未设置)"}，agentOverrides=${input.magpie.agentOverrides}，providerOverrides=${input.magpie.providerOverrides}`,
 		);
+	}
+	if (input.upstream) {
+		lines.push(`- 上游 pi-subagents 同时安装: ${input.upstream.source ?? "(未知路径)"}；两个实现都会注册 subagent，请只保留一个`);
 	}
 	if (input.environment?.length) {
 		lines.push("", "环境:");
