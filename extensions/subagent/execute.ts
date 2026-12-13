@@ -400,7 +400,7 @@ export async function executeSubagent(
 				const resolveTaskConfig = (agent: string, thinking?: unknown) => {
 					const agentModel = agents.find((item) => item.name === agent)?.model;
 					// Magpie 只补默认值；调用参数、agent 显式 model 和 inherit 优先。
-					const magpie = resolveMagpieDefaults(agent, agentModel, params.model, magpieSettings);
+					const magpie = resolveMagpieDefaults(agent, agentModel, params.model, magpieSettings, ctx.model?.provider);
 					return resolveModelConfig(
 						parentModelConfig,
 						{

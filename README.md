@@ -311,10 +311,16 @@ Magpie 适配（可选）：读取 Pi `settings.json` 中的 `subagents` 配置�
 ```json
 {
   "subagents": {
-    "defaultModel": "magpie/group/fast",
+    "defaultModel": "group/fast",
+    "defaultProvider": "magpie",
     "defaultThinking": "low",
     "agentOverrides": {
       "reviewer": { "model": "magpie/group/review", "thinking": "high" }
+    },
+    "agentOverridesByProvider": {
+      "magpie": {
+        "scout": { "model": "magpie/group/scan", "thinking": "medium" }
+      }
     }
   }
 }
@@ -322,7 +328,9 @@ Magpie 适配（可选）：读取 Pi `settings.json` 中的 `subagents` 配置�
 
 - **默认关闭**；设置 `PI_SUBAGENT_MAGPIE_ROUTING=true` 后才读取
 - 只作为**回退默认值**，不写回配置
-- 优先级：调用参数 `model/thinking` > agent 显式 `model` > `agentOverrides` > `defaultModel/defaultThinking` > 父会话模型
+- 优先级：调用参数 `model/thinking` > agent 显式 `model` > 当前 provider 的 `agentOverridesByProvider` > `agentOverrides` > `defaultModel/defaultThinking` > 父会话模型
+- `defaultProvider` 只补全不含 `/` 的裸模型名
+- `agentOverridesByProvider` 按父会话当前 provider 生效，provider 内字段覆盖普通 `agentOverrides`
 - `agent.model: inherit` 跳过 Magpie 默认，明确继承父会话
 - 路由组需要已被 Magpie 暴露到 Pi 的 `models.json`，否则启动前模型校验会拒绝
 - 没有 `subagents` 配置时行为完全不变

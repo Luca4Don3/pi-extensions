@@ -28,8 +28,10 @@ export interface MagpieAgentOverride {
 
 export interface MagpieSubagentSettings {
 	defaultModel?: string;
+	defaultProvider?: string;
 	defaultThinking?: ThinkingLevel;
 	agentOverrides: Record<string, MagpieAgentOverride>;
+	agentOverridesByProvider: Record<string, Record<string, MagpieAgentOverride>>;
 }
 
 function thinkingLevel(value: unknown): ThinkingLevel | undefined {
@@ -73,13 +75,43 @@ export function readMagpieSubagentSettings(
 			if (entry.model || entry.thinking) agentOverrides[name] = entry;
 		}
 	}
+	const agentOverridesByProvider: Record<string, Record<string, MagpieAgentOverride>> = {};
+	const rawByProvider = source.agentOverridesByProvider ?? source.agent_overrides_by_provider;
+	if (rawByProvider && typeof rawByProvider === "object" && !Array.isArray(rawByProvider)) {
+		for (const [provider, value] of Object.entries(rawByProvider as Record<string, unknown>)) {
+			if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+			const perAgent: Record<string, MagpieAgentOverride> = {};
+			for (const [name, item] of Object.entries(value as Record<string, unknown>)) {
+				if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+				const fields = item as Record<string, unknown>;
+				const entry: MagpieAgentOverride = {};
+				const entryModel = model(fields.model);
+				const entryThinking = thinkingLevel(fields.thinking);
+				if (entryModel) entry.model = entryModel;
+				if (entryThinking) entry.thinking = entryThinking;
+				if (entry.model || entry.thinking) perAgent[name] = entry;
+			}
+			if (Object.keys(perAgent).length > 0) agentOverridesByProvider[provider] = perAgent;
+		}
+	}
 	const defaultModel = model(source.defaultModel ?? source.default_model);
+	const defaultProvider = model(source.defaultProvider ?? source.default_provider);
 	const defaultThinking = thinkingLevel(source.defaultThinking ?? source.default_thinking);
-	if (!defaultModel && !defaultThinking && Object.keys(agentOverrides).length === 0) return undefined;
+	if (
+		!defaultModel &&
+		!defaultProvider &&
+		!defaultThinking &&
+		Object.keys(agentOverrides).length === 0 &&
+		Object.keys(agentOverridesByProvider).length === 0
+	) {
+		return undefined;
+	}
 	return {
 		defaultModel,
+		defaultProvider,
 		defaultThinking,
 		agentOverrides,
+		agentOverridesByProvider,
 	};
 }
 
@@ -89,13 +121,21 @@ export function resolveMagpieDefaults(
 	agentModel: string | undefined,
 	callModel: string | undefined,
 	settings: MagpieSubagentSettings | undefined,
+	parentProvider?: string,
 ): { model?: string; thinking?: ThinkingLevel } {
 	if (callModel !== undefined) return {};
-	const override = settings?.agentOverrides[agentName];
+	const providerOverride = parentProvider
+		? settings?.agentOverridesByProvider?.[parentProvider]?.[agentName]
+		: undefined;
+	const override = { ...settings?.agentOverrides[agentName], ...providerOverride };
 	const explicitAgent = agentModel?.trim();
 	if (explicitAgent?.toLowerCase() === "inherit") return {};
+	let selected = explicitAgent || override.model || settings?.defaultModel;
+	if (selected && !selected.includes("/") && settings?.defaultProvider) {
+		selected = `${settings.defaultProvider}/${selected}`;
+	}
 	return {
-		model: explicitAgent || override?.model || settings?.defaultModel,
-		thinking: override?.thinking ?? settings?.defaultThinking,
+		model: selected,
+		thinking: override.thinking ?? settings?.defaultThinking,
 	};
 }
