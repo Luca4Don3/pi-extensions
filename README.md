@@ -299,13 +299,13 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | 参数 | 说明 |
 | --- | --- |
 | `action` | `list` / `tree` / `graph` / `status` / `wait` / `cancel` / `interrupt` / `send` / `message` / `inbox` / `wait_agent` / `close` / `reply` |
-| `jobId` | `status` / `wait` / `cancel` / `interrupt` / `send` 必填 |
+| `jobId` | `status` / `wait` / `cancel` / `interrupt` / `send` / `message` / `inbox` / `wait_agent` / `close` / `reply` 必填 |
 | `task` | `send` 必填；当前 run 完成后继续执行 |
 | `text` | `message` / `reply` 必填；写入目标 job 的 mailbox |
 | `replyTo` | `reply` 必填；子代理提问通知里的 `questionId` |
 | `fromJobId` | `message` / `wait_agent` 可选；记录或筛选消息来源 |
 | `afterTs` | `inbox` / `wait_agent` 可选；只返回此时间戳之后的消息 |
-| `timeoutMs` | `wait` 超时，默认 5 分钟，100 ms–10 分钟 |
+| `timeoutMs` | `wait` / `wait_agent` 超时，默认 5 分钟，100 ms–10 分钟 |
 
 Magpie 适配（可选）：读取 Pi `settings.json` 中的 `subagents` 配置（与 Magpie / pi-subagents 使用同一字段）：
 

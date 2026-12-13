@@ -198,7 +198,13 @@ export const BackgroundJobsParams = Type.Object({
 	] as const, {
 		description: "list/tree/graph: 查看任务；status: 查看一个任务；wait: 等待完成；cancel/interrupt: 取消；send/message/reply: 续聊、发消息或回复子代理提问。",
 	}),
-	jobId: Type.Optional(Type.String({ minLength: 1, description: "后台任务 ID（status/wait/cancel/send 必填）" })),
+	jobId: Type.Optional(
+		Type.String({
+			minLength: 1,
+			description:
+				"后台任务 ID（status/wait/cancel/interrupt/send/message/inbox/wait_agent/close/reply 必填）",
+		}),
+	),
 	task: Type.Optional(Type.String({ minLength: 1, description: "send 时要排队到当前运行任务之后的任务" })),
 	text: Type.Optional(Type.String({ minLength: 1, description: "message 时要发送给目标 job 的文本" })),
 	fromJobId: Type.Optional(Type.String({ minLength: 1, description: "message/wait_agent 的来源 job ID（可选）" })),
@@ -213,7 +219,7 @@ export const BackgroundJobsParams = Type.Object({
 		Type.Number({
 			minimum: 100,
 			maximum: 600_000,
-			description: "wait 的超时毫秒数，默认 300000；超时不会取消任务。",
+			description: "wait/wait_agent 的超时毫秒数，默认 300000；超时不会取消任务。",
 		}),
 	),
 });
