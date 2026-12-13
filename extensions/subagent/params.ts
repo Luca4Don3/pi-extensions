@@ -184,6 +184,7 @@ export const BackgroundJobsParams = Type.Object({
 	action: StringEnum([
 		"list",
 		"tree",
+		"graph",
 		"status",
 		"wait",
 		"cancel",

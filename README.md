@@ -286,7 +286,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 | 参数 | 说明 |
 | --- | --- |
-| `action` | `list` / `tree` / `status` / `wait` / `cancel` / `interrupt` / `send` / `message` / `inbox` / `wait_agent` / `close` |
+| `action` | `list` / `tree` / `graph` / `status` / `wait` / `cancel` / `interrupt` / `send` / `message` / `inbox` / `wait_agent` / `close` |
 | `jobId` | `status` / `wait` / `cancel` / `interrupt` / `send` 必填 |
 | `task` | `send` 必填；当前 run 完成后继续执行 |
 | `text` | `message` 必填；写入目标 job 的 mailbox |
@@ -520,9 +520,10 @@ agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文�
 
 - job 元数据与子 session 落盘到 `PI_SUBAGENT_JOB_DIR`（默认系统临时目录下的 `pi-subagent-jobs`）
 - 父进程重启后，运行中的旧 job 会标记为 `interrupted`，可通过 `taskId` 续聊；不会接管旧进程
-- 同一个子会话同时只允许一个运行中的 job；嵌套后台 job 会记录 `parentJobId`；`tree` 可查看父子层级
+- 同一个子会话同时只允许一个运行中的 job；嵌套后台 job 会记录 `parentJobId`、`rootJobId`、`depth`、`path`
+- `tree` 查看父子层级；`graph` 返回可持久恢复的线程图 JSON（含 `resumedFromJobId`）
 - `close` 停止 live session；worktree 会在此时提交并返回分支
-- `message` 写入双向 mailbox；子代理可用 `subagent-message` 回传，用 `subagent-inbox` 读取父/团队消息
+- `message` 写入双向 mailbox；子代理可用 `subagent-message` 回传，`to` 可指定另一个 job/agent，用 `subagent-inbox` 读取父/团队消息
 - 每个 job 的 mailbox 最多保留 200 条文件消息，旧消息自动清理
 - `inbox` 查看目标 job 的消息；`wait_agent` 等待指定来源的新消息
 - 子进程通过 `PI_SUBAGENT_JOB_ID` 传递当前 job 身份，只用于层级记录，不参与权限判断
@@ -602,7 +603,7 @@ inputClassifier:
 | 来源 | 已采用 | 尚未采用 / 下一步 |
 | --- | --- | --- |
 | [OpenCode](https://opencode.ai/docs/agents/) | 后台子代理、`sessionID` 语义、`taskId` 续聊、完成通知、排队/live steer、写锁/verify | 父/子会话实时合流 |
-| [Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents) | `forkTurns` 上下文边界、并发池、嵌套深度、`allowed_subagents`、parentJobId 树、双向 mailbox、`wait_agent`/interrupt | 完整线程树、可读 agent 路径与昵称、跨父进程持久消息总线 |
+| [Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents) | `forkTurns` 上下文边界、并发池、嵌套深度、`allowed_subagents`、root/depth/path 线程图、双向 mailbox、`wait_agent`/interrupt | 完整可恢复线程树、可读昵称、跨父进程消息总线 |
 | [Claude Code](https://code.claude.com/docs/en/sub-agents) | markdown agent 定义、独立上下文、per-agent 工具/模型、fork 全量上下文、`disallowedTools`、git 状态快照 | agent teams / SendMessage、sibling roster、`SubagentHandback`、named skills 预加载 |
 | [Roo Code Boomerang](https://roocodeinc.github.io/Roo-Code/features/boomerang-tasks/) | 隔离 subtask、按角色委派、只回摘要、并行调查 | 任务栈/层级 UI、显式完成信号、逐 subtask 审批、orchestrator-only 无工具边界 |
 | [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/handoffs/) | 持久 session、`taskId` 恢复、`outputSchema`、HITL 审批、分类器 tripwire | handoff input filter、`RunState` 状态机 |

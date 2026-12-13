@@ -26,7 +26,7 @@ function statusLabel(job: BackgroundJob): string {
 function formatJob(job: BackgroundJob, includeOutput = false): string {
 	const elapsed = ((job.finishedAt ?? Date.now()) - job.startedAt) / 1000;
 	const lines = [
-		`- ${job.id} · ${job.agent} · ${statusLabel(job)} · ${elapsed.toFixed(1)}s${job.parentJobId ? ` · parent=${job.parentJobId}` : ""}${job.followUps.length ? ` · queued=${job.followUps.length}` : ""}${job.mailbox.length ? ` · mailbox=${job.mailbox.length}` : ""}`,
+		`- ${job.id} · ${job.agent} · ${statusLabel(job)} · ${elapsed.toFixed(1)}s · ${job.path}${job.parentJobId ? ` · parent=${job.parentJobId}` : ""}${job.followUps.length ? ` · queued=${job.followUps.length}` : ""}${job.mailbox.length ? ` · mailbox=${job.mailbox.length}` : ""}`,
 		`  task: ${job.task.replace(/\s+/g, " ").trim().slice(0, 160)}`,
 	];
 	if (!includeOutput) return lines.join("\n");
@@ -110,6 +110,29 @@ export async function executeBackgroundJobs(
 	if (params.action === "tree") {
 		const jobs = listBackgroundJobs();
 		return { text: `后台任务树（${jobs.length}）：\n${formatJobTree(jobs)}`, isError: false };
+	}
+	if (params.action === "graph") {
+		const jobs = listBackgroundJobs();
+		return {
+			text: JSON.stringify(
+				jobs.map((job) => ({
+					id: job.id,
+					parentJobId: job.parentJobId,
+					rootJobId: job.rootJobId,
+					depth: job.depth,
+					path: job.path,
+					resumedFromJobId: job.resumedFromJobId,
+					agent: job.agent,
+					status: job.status,
+					sessionId: job.sessionId,
+					worktreeBranch: job.worktreeBranch,
+					mailbox: readMailboxMessages(job.id).length,
+				})),
+				null,
+				2,
+			),
+			isError: false,
+		};
 	}
 	if (params.action === "inbox") {
 		const job = requireJob(params.jobId);
