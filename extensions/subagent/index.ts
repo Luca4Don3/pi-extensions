@@ -75,11 +75,10 @@ export default function (pi: ExtensionAPI) {
 			"Modes: single (agent + task), parallel (tasks array), chain (sequential with {previous} placeholder).",
 			"",
 			"Codemode decision: codemode is opt-in per subagent task and is not inherited from this session. Before delegating, decide whether the subagent should use it. Set codemode: true for broad exploration, many independent tool calls, or large outputs a script can filter; leave it off for narrow single-file work. In parallel/chain, decide per task or step. Agents may default it on; pass codemode: false to override when the task does not need it.",
-			'Default agent scope is "user" (~/.pi/agent/agents). Set agentScope: "both" or "project" to include project-local agents.',
-			"Project-local agents require confirmation unless the host authorizes skipping it with PI_SUBAGENT_TRUST_PROJECT_AGENTS=true; the confirmProjectAgents parameter is model-controlled and never grants that trust.",
+			"Project-local agents need host trust via PI_SUBAGENT_TRUST_PROJECT_AGENTS; confirmProjectAgents is only a request, never authorization.",
 		].join("\n"),
 		promptSnippet:
-			"Delegate a self-contained task to an isolated subagent when raw output would flood your context; choose among discovered agents by their description and decide codemode per task",
+			"Delegate a self-contained task to an isolated subagent when raw output would flood your context; choose among discovered agents by their description",
 		promptGuidelines: [
 			"Never delegate before understanding the problem — survey just enough yourself to write a self-contained task, then hand off the expensive part.",
 			"Use parallel mode only for genuinely independent tasks that share neither files nor ordering; otherwise run them one at a time.",
@@ -103,7 +102,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Subagent Jobs",
 		description: [
 			"Inspect or control background subagents started with subagent background:true.",
-			"Actions: list, tree, graph, status, wait, cancel, interrupt, send, message, inbox, wait_agent, close, reply. Use wait only when you need the result before continuing; otherwise rely on the completion notification. Reply when a child asks through contact_supervisor.",
+			"Use wait only when you need the result before continuing; otherwise rely on the completion notification. Reply when a child asks through contact_supervisor.",
 		].join("\n"),
 		promptSnippet: "Inspect, wait for, or cancel background subagents",
 		promptGuidelines: [
