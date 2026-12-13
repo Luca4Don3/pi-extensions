@@ -146,9 +146,10 @@ export default function (pi: ExtensionAPI) {
 
 	// 当前进程退出时取消后台任务，避免留下孤儿进程。
 	if (typeof pi.on === "function") {
-		pi.on("session_shutdown", () => {
+		pi.on("session_shutdown", async () => {
 			cancelAllBackgroundJobs();
-			void stopAllLiveSessions();
+			// 等待 live worktree 提交/清理完成，避免进程退出时丢失收尾。
+			await stopAllLiveSessions();
 		});
 	}
 

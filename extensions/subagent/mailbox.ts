@@ -11,6 +11,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 export const MAILBOX_JOB_ID_ENV = "PI_SUBAGENT_JOB_ID";
+const MAX_MAILBOX_FILES = 200;
 
 export interface MailboxMessage {
 	id: string;
@@ -51,6 +52,14 @@ export function appendMailboxMessage(
 		encoding: "utf8",
 		mode: 0o600,
 	});
+	try {
+		const names = fs.readdirSync(dir).filter((name) => name.endsWith(".json")).sort();
+		for (const name of names.slice(0, Math.max(0, names.length - MAX_MAILBOX_FILES))) {
+			fs.unlinkSync(path.join(dir, name));
+		}
+	} catch {
+		// 并发清理不影响消息写入。
+	}
 	return message;
 }
 
