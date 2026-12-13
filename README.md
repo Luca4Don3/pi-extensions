@@ -99,6 +99,18 @@ pi-extensions/
 
 已知限制：在不使用 npm、不拆分 Git 仓库、不开发安装器的前提下，Pi 原生不支持「用一条 GitHub 子目录地址只下载并安装指定插件」。按目录安装需要用本地路径源（方式一）。
 
+### 与上游 pi-subagents 共存
+
+本插件与上游 [`pi-subagents`](https://github.com/nicobailon/pi-subagents) 都注册 `subagent` 工具。同时安装时结果可能取决于加载顺序。
+
+扩展启动会检测：
+
+- Pi `settings.json` / 项目 `.pi/settings.json` 的 `packages`
+- `~/.pi/agent/extensions/subagent/package.json`
+- `~/.pi/agent/npm/node_modules/pi-subagents/package.json`
+
+检测到上游时只发出 warning，不擅自禁用任何一方；请只保留一个实现。
+
 ## 安装与启用
 
 这个仓库是**插件集合**，不是一个「装上就全用」的单一扩展。设计上仓库只是「存放位置 + 分发渠道」，**每个插件目录都是完整的独立包**，按需单独安装。

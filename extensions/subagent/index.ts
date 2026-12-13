@@ -23,6 +23,7 @@ import { cancelAllBackgroundJobs } from "./background.js";
 import { stopAllLiveSessions } from "./live-runner.js";
 import { appendMailboxMessage, MAILBOX_JOB_ID_ENV, readMailboxMessages } from "./mailbox.js";
 import { listBackgroundJobs } from "./background.js";
+import { detectUpstreamPiSubagents } from "./upstream.js";
 
 export {
 	ALLOWED_AGENTS_ENV,
@@ -157,6 +158,18 @@ export default function (pi: ExtensionAPI) {
 			return { content: [{ type: "text" as const, text }], details: { jobId, count: messages.length } };
 		},
 	});
+
+	if (typeof pi.on === "function") {
+		pi.on("session_start", (_event, ctx) => {
+			const upstream = detectUpstreamPiSubagents();
+			if (upstream.found) {
+				ctx.ui.notify(
+					`检测到上游 pi-subagents 同时安装（${upstream.source}）。两者都会注册 subagent 工具，结果可能取决于加载顺序；请只保留一个。`,
+					"warning",
+				);
+			}
+		});
+	}
 
 	// 当前进程退出时取消后台任务，避免留下孤儿进程。
 	if (typeof pi.on === "function") {
