@@ -56,6 +56,11 @@ export { formatAvailableAgents, parseStructuredOutput } from "./format.js";
 void cleanupArtifacts().catch(() => {});
 
 export default function (pi: ExtensionAPI) {
+	// 主会话不注册只能由后台 job 子进程使用的工具，避免占描述 token 并在调用时必然报错。
+	const mailboxJobId = process.env[MAILBOX_JOB_ID_ENV]?.trim();
+	const supervisorEnabled =
+		Boolean(mailboxJobId) && process.env.PI_SUBAGENT_SUPERVISOR_DISABLED !== "1";
+
 	pi.registerTool({
 		name: "subagent",
 		label: "Subagent",
@@ -76,14 +81,10 @@ export default function (pi: ExtensionAPI) {
 		promptSnippet:
 			"Delegate a self-contained task to an isolated subagent when raw output would flood your context; choose among discovered agents by their description and decide codemode per task",
 		promptGuidelines: [
-			"Decide per task rather than defaulting to delegation: delegate self-contained work whose raw output you would not reuse; do the work directly when it is a small edit at a known location, a single command, or something already answered in your context.",
 			"Never delegate before understanding the problem — survey just enough yourself to write a self-contained task, then hand off the expensive part.",
-			"Each subagent cannot see your conversation: the task must carry all needed context, and its reply is a compressed summary, so ask for the details you will actually need.",
-			"Do not delegate trivial edits, steps that need the user's confirmation, or work whose answer is already in your context — that only adds a round trip.",
 			"Use parallel mode only for genuinely independent tasks that share neither files nor ordering; otherwise run them one at a time.",
 			"Use chain mode only when each step consumes the previous step's output on the same target (e.g. agent A → agent B → agent C). Do not run a chain as a ritual for routine changes.",
-			"For every subagent call, decide codemode explicitly: enable it for broad exploration, many independent tool calls, or large outputs that a script should filter; leave it off for narrow tasks. The parent session's codemode state does not apply to the subagent.",
-			"Keep subagent tasks self-contained by default. Set forkTurns only when the child genuinely needs recent parent context; it can include sensitive conversation text.",
+			"Set forkTurns only when the child genuinely needs recent parent context; it can include sensitive conversation text.",
 			"If a subagent returns an unclear or insufficient summary, re-run it with a narrower task instead of guessing from the summary.",
 			"Use background only for independent long-running work; do not poll. Rely on the completion notification or subagent-jobs wait. Background supports only single mode.",
 			"Subagents run locally without SSH access; remote deployment and server operations belong in the main session.",
@@ -119,7 +120,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	if (supervisorEnabled) pi.registerTool({
 		name: "contact_supervisor",
 		label: "Contact Supervisor",
 		description: [
@@ -173,7 +174,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	if (mailboxJobId) pi.registerTool({
 		name: "subagent-message",
 		label: "Message Parent",
 		description: "Send a message from this subagent to its parent job mailbox (or another agent).",
@@ -206,7 +207,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	if (mailboxJobId) pi.registerTool({
 		name: "subagent-inbox",
 		label: "Subagent Inbox",
 		description: "Read mailbox messages sent to this subagent by its parent or other agents.",

@@ -545,6 +545,7 @@ agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文�
 - `tree` 查看父子层级；`graph` 返回可持久恢复的线程图 JSON（含 `resumedFromJobId`）
 - `close` 停止 live session；worktree 会在此时提交并返回分支
 - `message` 写入双向 mailbox；子代理可用 `subagent-message` 回传，`to` 可指定另一个 job/agent，用 `subagent-inbox` 读取父/团队消息
+- `subagent-message`、`subagent-inbox`、`contact_supervisor` 只在存在 `PI_SUBAGENT_JOB_ID` 的后台子进程中注册；主会话和前台子代理不注册，避免常驻描述与调用时必然报错
 - 每个 job 的 mailbox 最多保留 200 条文件消息，旧消息自动清理
 - `inbox` 查看目标 job 的消息；`wait_agent` 等待指定来源的新消息
 - 子进程通过 `PI_SUBAGENT_JOB_ID` 传递当前 job 身份，只用于层级记录，不参与权限判断

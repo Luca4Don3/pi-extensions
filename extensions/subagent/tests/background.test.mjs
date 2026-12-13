@@ -27,6 +27,8 @@ fs.writeFileSync(
 
 const tools = [];
 const notifications = [];
+const previousMailboxJobId = process.env.PI_SUBAGENT_JOB_ID;
+process.env.PI_SUBAGENT_JOB_ID = "bg-test-registration";
 indexModule.default({
 	registerTool: (tool) => tools.push(tool),
 	getThinkingLevel: () => "medium",
@@ -37,6 +39,8 @@ indexModule.default({
 		notifications.push({ message, options });
 	},
 });
+if (previousMailboxJobId === undefined) delete process.env.PI_SUBAGENT_JOB_ID;
+else process.env.PI_SUBAGENT_JOB_ID = previousMailboxJobId;
 const subagentTool = tools.find((tool) => tool.name === "subagent");
 const jobsTool = tools.find((tool) => tool.name === "subagent-jobs");
 const contactTool = tools.find((tool) => tool.name === "contact_supervisor");
