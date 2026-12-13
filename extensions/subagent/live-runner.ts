@@ -64,6 +64,8 @@ interface LiveSession {
 	promise: Promise<void>;
 	tempDir: string;
 	tempPromptPath: string;
+	/** stop 时取消 idle 等待，避免留下 30 分钟定时器。 */
+	stopController: AbortController;
 }
 
 const sessions = new Map<string, LiveSession>();
@@ -222,13 +224,46 @@ async function applyAcceptance(input: LiveInput, result: SingleResult): Promise<
 	}
 }
 
+function waitForIdleOrAbort(
+	client: RpcClient,
+	signal: AbortSignal,
+	timeoutMs: number,
+): Promise<void> {
+	if (signal.aborted) return Promise.resolve();
+	return new Promise<void>((resolve, reject) => {
+		let settled = false;
+		let unsubscribe: (() => void) | undefined;
+		const cleanup = () => {
+			settled = true;
+			clearTimeout(timer);
+			unsubscribe?.();
+			signal.removeEventListener("abort", onAbort);
+		};
+		const finish = (error?: Error) => {
+			if (settled) return;
+			cleanup();
+			error ? reject(error) : resolve();
+		};
+		const onAbort = () => finish();
+		const timer = setTimeout(
+			() => finish(new Error(`Timeout waiting for agent to become idle after ${timeoutMs}ms`)),
+			timeoutMs,
+		);
+		unsubscribe = client.onEvent((event) => {
+			if (event.type === "agent_settled") finish();
+		});
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
 async function runTurn(session: LiveSession, task: string): Promise<void> {
 	const { client, input, callbacks } = session;
 	session.running = true;
 	callbacks.onRunning();
 	const turn = async () => {
 		await client.prompt(`Task: ${task}`);
-		await client.waitForIdle(input.timeoutMs);
+		await waitForIdleOrAbort(client, session.stopController.signal, input.timeoutMs);
+		if (session.stopController.signal.aborted) return;
 		const all = (await client.getMessages()) as unknown[];
 		const messages = all.slice(session.previousCount) as Message[];
 		session.previousCount = all.length;
@@ -295,6 +330,7 @@ export async function startLiveSession(input: LiveInput, callbacks: LiveCallback
 		promise: Promise.resolve(),
 		tempDir,
 		tempPromptPath,
+		stopController: new AbortController(),
 	};
 	sessions.set(input.jobId, session);
 	session.promise = runTurn(session, input.task);
@@ -339,6 +375,7 @@ export async function stopLiveSession(jobId: string): Promise<void> {
 	const session = sessions.get(jobId);
 	if (!session) return;
 	sessions.delete(jobId);
+	session.stopController.abort();
 	await settleBeforeStop(session.client.abort());
 	await settleBeforeStop(session.client.stop());
 	cleanup(session);

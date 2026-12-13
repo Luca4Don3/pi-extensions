@@ -162,3 +162,33 @@ process.on("SIGTERM",()=>process.exit(0));`,
 		else process.env.PI_SUBAGENT_RPC_CLI = previousRpc;
 	}
 });
+
+test("close 会取消 pending 的 idle 等待，不留下长定时器", async () => {
+	const hangRpc = join(dir, "fake-rpc-hang.cjs");
+	fs.writeFileSync(
+		hangRpc,
+		`const readline=require("node:readline");
+const out=o=>process.stdout.write(JSON.stringify(o)+"\\n");
+readline.createInterface({input:process.stdin}).on("line",line=>{const c=JSON.parse(line);const id=c.id;if(!id)return;
+if(c.type==="prompt"){out({id,type:"response",command:"prompt",success:true,data:{disposition:"started"}})}
+else if(c.type==="get_messages"){out({id,type:"response",command:"get_messages",success:true,data:{messages:[]}})}
+else if(c.type==="abort"){out({id,type:"response",command:"abort",success:true})}
+else {out({id,type:"response",command:c.type,success:true})}});
+process.on("SIGTERM",()=>process.exit(0));`,
+	);
+	const previousRpc = process.env.PI_SUBAGENT_RPC_CLI;
+	process.env.PI_SUBAGENT_RPC_CLI = hangRpc;
+	try {
+		const started = await invoke({ background: true, live: true, task: "hang" });
+		const jobId = /bg-[a-z0-9]+/.exec(started.content[0].text)?.[0];
+		assert.ok(jobId);
+		await new Promise((resolve) => setTimeout(resolve, 80));
+		const began = Date.now();
+		const closed = await jobs({ action: "close", jobId });
+		assert.match(closed.content[0].text, /bg-/);
+		assert.ok(Date.now() - began < 10_000, "close 不应等待完整 idle 超时");
+	} finally {
+		if (previousRpc === undefined) delete process.env.PI_SUBAGENT_RPC_CLI;
+		else process.env.PI_SUBAGENT_RPC_CLI = previousRpc;
+	}
+});
