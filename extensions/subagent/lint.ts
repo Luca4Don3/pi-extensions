@@ -1,5 +1,12 @@
 import type { AgentConfig } from "./agents.js";
 
+/** 只在后台 job 子进程中注册的工具；父会话的 getAllTools 看不到。 */
+const BACKGROUND_ONLY_TOOLS = new Set([
+	"contact_supervisor",
+	"subagent-message",
+	"subagent-inbox",
+]);
+
 export interface AgentLintIssue {
 	agent: string;
 	message: string;
@@ -34,7 +41,7 @@ export function lintAgents(
 		}
 		if (toolNames && agent.tools) {
 			for (const tool of agent.tools) {
-				if (!toolNames.has(tool)) {
+				if (!toolNames.has(tool) && !BACKGROUND_ONLY_TOOLS.has(tool)) {
 					issues.push({ agent: agent.name, message: `tools 包含未知工具：${tool}` });
 				}
 			}
