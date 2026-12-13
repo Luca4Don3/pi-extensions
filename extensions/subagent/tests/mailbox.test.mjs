@@ -23,8 +23,8 @@ test("mailbox 文件数量有上限", () => {
 		}
 		const messages = readMailboxMessages("bg-test", env);
 		assert.equal(messages.length, 200);
-		assert.match(messages.at(-1)?.text ?? "", /message-204/);
-		assert.doesNotMatch(messages[0]?.text ?? "", /message-0/);
+		assert.ok(messages.some((message) => message.text === "message-204"));
+		assert.ok(!messages.some((message) => message.text === "message-0"));
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}

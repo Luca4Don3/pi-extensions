@@ -80,6 +80,7 @@ export function readMailboxMessages(jobId: string, env: NodeJS.ProcessEnv = proc
 			// 跳过损坏的消息。
 		}
 	}
+	messages.sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id));
 	return messages;
 }
 
