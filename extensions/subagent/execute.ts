@@ -734,7 +734,8 @@ export async function executeSubagent(
 				} catch (error) {
 					if (liveWorktree) {
 						try {
-							await finalizeWorktree(liveWorktree, `${selectedAgent} live`);
+							const info = await finalizeWorktree(liveWorktree, `${selectedAgent} live`);
+							recordBackgroundWorktree(job, info);
 						} catch {
 							// start failure is the primary error.
 						}

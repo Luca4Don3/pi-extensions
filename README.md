@@ -523,13 +523,14 @@ agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文�
 - 同一个子会话同时只允许一个运行中的 job；嵌套后台 job 会记录 `parentJobId`；`tree` 可查看父子层级
 - `close` 停止 live session；worktree 会在此时提交并返回分支
 - `message` 写入双向 mailbox；子代理可用 `subagent-message` 回传，用 `subagent-inbox` 读取父/团队消息
+- 每个 job 的 mailbox 最多保留 200 条文件消息，旧消息自动清理
 - `inbox` 查看目标 job 的消息；`wait_agent` 等待指定来源的新消息
 - 子进程通过 `PI_SUBAGENT_JOB_ID` 传递当前 job 身份，只用于层级记录，不参与权限判断
 - `subagent-jobs` 支持 `interrupt`，等价于取消运行中的 job
 - 已完成 job 默认保留 7 天，可用 `PI_SUBAGENT_JOB_MAX_AGE_DAYS` 调整；超期会清理 job 文件和对应 session（被其他 job 共享的 session 会保留）
 - 仅支持 `single`，`parallel` / `chain` 仍走前台等待
 - `live: true` 使用 `pi --mode rpc` 长连接，支持运行中 steer；写任务每轮持有写锁，verify 和 JSON 输出契约按轮执行
-- live worktree 在 `subagent-jobs close` 或会话退出时提交改动并返回 `pi-agent-*` 分支；不 close 会保持工作树占用
+- live worktree 在 `subagent-jobs close` 或会话退出时提交改动并返回 `pi-agent-*` 分支；会话退出会等待收尾完成，不 close 会保持工作树占用
 - live 子进程在后台保留，父会话退出时统一停止；RPC 进程不跨父进程重启接管
 
 ### 父会话上下文（forkTurns）
