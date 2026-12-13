@@ -35,6 +35,8 @@ export interface BackgroundJob {
 	sessionDir: string;
 	startedAt: number;
 	status: BackgroundStatus;
+	/** 创建该 job 的进程；用于区分本进程与仍在运行的父进程。 */
+	ownerPid?: number;
 	controller: AbortController;
 	promise?: Promise<void>;
 	result?: SingleResult;
@@ -76,6 +78,7 @@ interface StoredJob {
 	sessionDir: string;
 	startedAt: number;
 	status: BackgroundStatus;
+	ownerPid?: number;
 	finishedAt?: number;
 	error?: string;
 	resultText?: string;
@@ -150,6 +153,7 @@ function toStored(job: BackgroundJob): StoredJob {
 		sessionDir: job.sessionDir,
 		startedAt: job.startedAt,
 		status: job.status,
+		ownerPid: job.ownerPid,
 		finishedAt: job.finishedAt,
 		error: job.error,
 		resultText: job.resultText,
@@ -177,7 +181,17 @@ function persist(job: BackgroundJob): void {
 	}
 }
 
-function fromStored(stored: StoredJob): BackgroundJob | undefined {
+function isProcessAlive(pid: number | undefined): boolean {
+	if (!pid || !Number.isInteger(pid) || pid <= 0) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
+function fromStored(stored: StoredJob, keepRunning = false): BackgroundJob | undefined {
 	if (!stored || typeof stored.id !== "string" || typeof stored.agent !== "string") return undefined;
 	return {
 		id: stored.id,
@@ -193,7 +207,8 @@ function fromStored(stored: StoredJob): BackgroundJob | undefined {
 		sessionId: typeof stored.sessionId === "string" ? stored.sessionId : "",
 		sessionDir: typeof stored.sessionDir === "string" ? stored.sessionDir : "",
 		startedAt: Number.isFinite(stored.startedAt) ? stored.startedAt : Date.now(),
-		status: stored.status === "running" ? "interrupted" : stored.status,
+		status: stored.status === "running" && !keepRunning ? "interrupted" : stored.status,
+		ownerPid: Number.isInteger(stored.ownerPid) ? stored.ownerPid : undefined,
 		controller: new AbortController(),
 		finishedAt: Number.isFinite(stored.finishedAt) ? stored.finishedAt : undefined,
 		error: stored.error,
@@ -247,11 +262,13 @@ function ensureLoaded(): void {
 					continue;
 				}
 			}
-			const job = fromStored(parsed);
+			const ownerAlive = parsed.status === "running" && isProcessAlive(parsed.ownerPid);
+			const job = fromStored(parsed, ownerAlive);
 			if (!job || jobs.has(job.id)) continue;
 			jobs.set(job.id, job);
-			// 运行中的旧 job 不可能再接管；标记后保留 session 供续聊。
-			if (parsed.status === "running") persist(job);
+			// owner 仍存活说明是跨进程 mailbox 读取，不是本进程重启；只有 owner
+			// 已退出才标记 interrupted，并保留 session 供续聊。
+			if (parsed.status === "running" && !ownerAlive) persist(job);
 		} catch {
 			// 忽略损坏的 job 文件。
 		}
@@ -311,6 +328,7 @@ export function createBackgroundJob(
 		sessionDir,
 		startedAt: Date.now(),
 		status: "running",
+		ownerPid: process.pid,
 		controller: new AbortController(),
 		followUps: [],
 		mailbox: [],
@@ -408,6 +426,8 @@ export function cancelBackgroundJob(id: string): boolean {
 	ensureLoaded();
 	const job = jobs.get(id);
 	if (!job || job.status !== "running") return false;
+	// 另一个仍存活的进程拥有的 job 不能由本进程 abort；否则只会改本地状态。
+	if (job.ownerPid && job.ownerPid !== process.pid && isProcessAlive(job.ownerPid)) return false;
 	job.controller.abort();
 	return true;
 }

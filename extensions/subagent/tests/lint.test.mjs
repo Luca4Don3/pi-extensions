@@ -59,3 +59,14 @@ test("codemode: false 与显式 tools 冲突时提示", () => {
 	const issues = lintAgents(agents, new Set(["read", "codemode"]));
 	assert.ok(issues.some((issue) => /codemode: false/.test(issue.message)));
 });
+
+test("后台子进程专用工具不会被误报为未知工具", () => {
+	const agents = [
+		{
+			...base,
+			name: "worker",
+			tools: ["read", "subagent", "subagent-message", "subagent-inbox", "contact_supervisor"],
+		},
+	];
+	assert.deepEqual(lintAgents(agents, new Set(["read", "subagent"])), []);
+});

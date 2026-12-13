@@ -382,3 +382,51 @@ test("后台子代理提问会通知父代理，reply 后任务继续", async ()
 		restore();
 	}
 });
+
+test("owner 仍存活时不把跨进程读取的 running job 标为 interrupted", () => {
+	const jobDir = join(dir, "jobs");
+	fs.mkdirSync(jobDir, { recursive: true });
+	const id = "bg-owner-alive";
+	fs.writeFileSync(
+		join(jobDir, `${id}.json`),
+		JSON.stringify({
+			id,
+			agent: "bg",
+			task: "live owner",
+			cwd: dir,
+			sessionId: "sub-owner",
+			sessionDir: join(jobDir, "sessions", id),
+			startedAt: Date.now(),
+			status: "running",
+			ownerPid: process.pid,
+		}),
+	);
+	backgroundModule.reloadBackgroundJobsForTests();
+	const loaded = backgroundModule.getBackgroundJob(id);
+	assert.ok(loaded);
+	assert.equal(loaded.status, "running");
+});
+
+test("owner 已退出时仍标记 interrupted", () => {
+	const jobDir = join(dir, "jobs");
+	fs.mkdirSync(jobDir, { recursive: true });
+	const id = "bg-owner-dead";
+	fs.writeFileSync(
+		join(jobDir, `${id}.json`),
+		JSON.stringify({
+			id,
+			agent: "bg",
+			task: "dead owner",
+			cwd: dir,
+			sessionId: "sub-dead",
+			sessionDir: join(jobDir, "sessions", id),
+			startedAt: Date.now(),
+			status: "running",
+			ownerPid: 99999999,
+		}),
+	);
+	backgroundModule.reloadBackgroundJobsForTests();
+	const loaded = backgroundModule.getBackgroundJob(id);
+	assert.ok(loaded);
+	assert.equal(loaded.status, "interrupted");
+});

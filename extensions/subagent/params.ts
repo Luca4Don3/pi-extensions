@@ -196,7 +196,7 @@ export const BackgroundJobsParams = Type.Object({
 		"close",
 		"reply",
 	] as const, {
-		description: "list: 列出任务；status: 查看一个任务；wait: 等待完成；cancel: 请求取消；reply: 回复子代理的 contact_supervisor 提问。",
+		description: "list/tree/graph: 查看任务；status: 查看一个任务；wait: 等待完成；cancel/interrupt: 取消；send/message/reply: 续聊、发消息或回复子代理提问。",
 	}),
 	jobId: Type.Optional(Type.String({ minLength: 1, description: "后台任务 ID（status/wait/cancel/send 必填）" })),
 	task: Type.Optional(Type.String({ minLength: 1, description: "send 时要排队到当前运行任务之后的任务" })),
