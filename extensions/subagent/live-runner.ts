@@ -318,20 +318,29 @@ export function sendLiveTask(jobId: string, task: string): "steered" | "started"
 	return "started";
 }
 
+const STOP_TIMEOUT_MS = 2_000;
+
+/** 等待 RPC 收尾，但绝不无限挂起；子进程已退出时请求可能永远不会响应。 */
+async function settleBeforeStop(promise: Promise<unknown>): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			promise.catch(() => undefined),
+			new Promise<void>((resolve) => {
+				timer = setTimeout(resolve, STOP_TIMEOUT_MS);
+			}),
+		]);
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}
+
 export async function stopLiveSession(jobId: string): Promise<void> {
 	const session = sessions.get(jobId);
 	if (!session) return;
 	sessions.delete(jobId);
-	try {
-		await session.client.abort();
-	} catch {
-		// ignore
-	}
-	try {
-		await session.client.stop();
-	} catch {
-		// ignore
-	}
+	await settleBeforeStop(session.client.abort());
+	await settleBeforeStop(session.client.stop());
 	cleanup(session);
 	try {
 		await inputOnStop(session);
