@@ -163,11 +163,15 @@ test("7. formatAgentList 的列表与剩余计数", () => {
 const indexModule = await jiti.import(fileURLToPath(new URL("../index.ts", import.meta.url)));
 const registeredTools = [];
 const registeredCommands = [];
+const previousMailboxJobId = process.env.PI_SUBAGENT_JOB_ID;
+delete process.env.PI_SUBAGENT_JOB_ID;
 indexModule.default({
 	registerTool: (tool) => registeredTools.push(tool),
 	getThinkingLevel: () => "medium",
 	registerCommand: (name) => registeredCommands.push(name),
 });
+if (previousMailboxJobId === undefined) delete process.env.PI_SUBAGENT_JOB_ID;
+else process.env.PI_SUBAGENT_JOB_ID = previousMailboxJobId;
 const subagentTool = registeredTools[0];
 
 test("8. 注册 subagent 工具并暴露决策指南", () => {
@@ -178,6 +182,10 @@ test("8. 注册 subagent 工具并暴露决策指南", () => {
 	assert.ok(registeredCommands.includes("subagent-audit"));
 	assert.ok(registeredCommands.includes("subagent-jobs"));
 	assert.ok(subagentTool.promptGuidelines.length >= 6, "指南条目过少，判断标准不完整");
+	const toolNames = registeredTools.map((tool) => tool.name);
+	for (const childOnly of ["contact_supervisor", "subagent-message", "subagent-inbox"]) {
+		assert.equal(toolNames.includes(childOnly), false, `${childOnly} 不应注册到主会话`);
+	}
 });
 
 test("9. 指南必须同时给出「该用」与「不该用」的判据", () => {

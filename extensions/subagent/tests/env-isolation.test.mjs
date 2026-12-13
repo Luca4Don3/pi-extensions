@@ -125,3 +125,9 @@ test("buildChildEnvironment 传递 jobId 且深度递增", () => {
 	assert.equal(env[DEPTH_ENV], "3");
 	assert.equal(env[ALLOWED_AGENTS_ENV], "scout");
 });
+
+test("未传 jobId 时前台子进程不继承父 job 身份", () => {
+	const env = buildChildEnvironment({}, 0, { PI_SUBAGENT_JOB_ID: "parent-job", PI_SUBAGENT_SUPERVISOR_DISABLED: "1" });
+	assert.equal(env[JOB_ID_ENV], undefined);
+	assert.equal(env.PI_SUBAGENT_SUPERVISOR_DISABLED, undefined);
+});

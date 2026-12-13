@@ -43,6 +43,10 @@ export function buildChildEnvironment(
 	const env: NodeJS.ProcessEnv = { ...base };
 	// 先按 agent 声明移除变量，再写入代码控制的嵌套变量，后者不可被 unsetEnv 覆盖。
 	for (const key of agent.unsetEnv ?? []) delete env[key];
+	// 前台子进程不是后台 job，不能继承父进程的 job 身份；否则会错误注册
+	// subagent-message/inbox/contact_supervisor，并把消息写进父 job 的邮箱。
+	delete env[JOB_ID_ENV];
+	delete env.PI_SUBAGENT_SUPERVISOR_DISABLED;
 	env[DEPTH_ENV] = String(depth + 1);
 	// 空字符串表示下一层不受白名单限制，避免继承上一层无关的名单。
 	env[ALLOWED_AGENTS_ENV] = agent.allowedSubagents?.join(",") ?? "";
