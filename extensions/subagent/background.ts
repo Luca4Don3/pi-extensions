@@ -26,6 +26,10 @@ export interface BackgroundJob {
 	agent: string;
 	task: string;
 	parentJobId?: string;
+	rootJobId: string;
+	depth: number;
+	path: string;
+	resumedFromJobId?: string;
 	cwd: string;
 	sessionId: string;
 	sessionDir: string;
@@ -63,6 +67,10 @@ interface StoredJob {
 	agent: string;
 	task: string;
 	parentJobId?: string;
+	rootJobId?: string;
+	depth?: number;
+	path?: string;
+	resumedFromJobId?: string;
 	cwd: string;
 	sessionId: string;
 	sessionDir: string;
@@ -133,6 +141,10 @@ function toStored(job: BackgroundJob): StoredJob {
 		agent: job.agent,
 		task: job.task,
 		parentJobId: job.parentJobId,
+		rootJobId: job.rootJobId,
+		depth: job.depth,
+		path: job.path,
+		resumedFromJobId: job.resumedFromJobId,
 		cwd: job.cwd,
 		sessionId: job.sessionId,
 		sessionDir: job.sessionDir,
@@ -172,6 +184,11 @@ function fromStored(stored: StoredJob): BackgroundJob | undefined {
 		agent: stored.agent,
 		task: typeof stored.task === "string" ? stored.task : "",
 		parentJobId: typeof stored.parentJobId === "string" ? stored.parentJobId : undefined,
+		rootJobId: typeof stored.rootJobId === "string" ? stored.rootJobId : stored.id,
+		depth: Number.isInteger(stored.depth) && (stored.depth ?? 0) >= 0 ? stored.depth! : 0,
+		path: typeof stored.path === "string" ? stored.path : `/root/${stored.id}`,
+		resumedFromJobId:
+			typeof stored.resumedFromJobId === "string" ? stored.resumedFromJobId : undefined,
 		cwd: typeof stored.cwd === "string" ? stored.cwd : process.cwd(),
 		sessionId: typeof stored.sessionId === "string" ? stored.sessionId : "",
 		sessionDir: typeof stored.sessionDir === "string" ? stored.sessionDir : "",
@@ -258,6 +275,7 @@ export interface NewBackgroundJobOptions {
 	sessionId?: string;
 	sessionDir?: string;
 	parentJobId?: string;
+	resumedFromJobId?: string;
 	live?: boolean;
 }
 
@@ -272,11 +290,21 @@ export function createBackgroundJob(
 	const sessionId = options.sessionId ?? `sub-${randomUUID().replace(/-/g, "").slice(0, 12)}`;
 	const sessionDir =
 		options.sessionDir ?? path.join(backgroundJobRoot(), "sessions", id);
+	const parentJobId = options.parentJobId ?? (process.env[JOB_ID_ENV]?.trim() || undefined);
+	const parent = parentJobId ? jobs.get(parentJobId) : undefined;
+	const rootJobId = parent?.rootJobId ?? parent?.id ?? id;
+	const depth = parent ? parent.depth + 1 : 0;
+	const pathSegment = `${agent.replace(/[^\w.-]+/g, "_") || "agent"}-${id.slice(3)}`;
+	const jobPath = parent ? `${parent.path}/${pathSegment}` : `/root/${pathSegment}`;
 	const job: BackgroundJob = {
 		id,
 		agent,
 		task,
-		parentJobId: options.parentJobId ?? (process.env[JOB_ID_ENV]?.trim() || undefined),
+		parentJobId,
+		rootJobId,
+		depth,
+		path: jobPath,
+		resumedFromJobId: options.resumedFromJobId,
 		cwd: options.cwd ?? process.cwd(),
 		live: options.live === true,
 		sessionId,

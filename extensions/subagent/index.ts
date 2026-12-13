@@ -22,6 +22,7 @@ import { executeBackgroundJobs } from "./background-tool.js";
 import { cancelAllBackgroundJobs } from "./background.js";
 import { stopAllLiveSessions } from "./live-runner.js";
 import { appendMailboxMessage, MAILBOX_JOB_ID_ENV, readMailboxMessages } from "./mailbox.js";
+import { listBackgroundJobs } from "./background.js";
 
 export {
 	ALLOWED_AGENTS_ENV,
@@ -114,14 +115,27 @@ export default function (pi: ExtensionAPI) {
 		execute: async (_toolCallId, params) => {
 			const jobId = process.env[MAILBOX_JOB_ID_ENV]?.trim();
 			if (!jobId) throw new Error("subagent-message 只能在后台 job 子进程中使用。");
+			const targetName = params.to?.trim();
+			let targetId: string | undefined;
+			if (targetName) {
+				const jobs = listBackgroundJobs();
+				const matches = jobs.filter((job) => job.id === targetName || job.agent === targetName);
+				if (matches.length !== 1) {
+					throw new Error(matches.length === 0 ? `未找到消息目标：${targetName}` : `消息目标不唯一：${targetName}`);
+				}
+				targetId = matches[0].id;
+			}
 			const message = appendMailboxMessage(jobId, {
 				from: jobId,
-				to: params.to?.trim() || undefined,
+				to: targetId,
 				text: params.text,
 			});
+			if (targetId && targetId !== jobId) {
+				appendMailboxMessage(targetId, { from: jobId, to: targetId, text: params.text });
+			}
 			return {
-				content: [{ type: "text" as const, text: `消息已发送（${message.id}）。` }],
-				details: { jobId, messageId: message.id },
+				content: [{ type: "text" as const, text: `消息已发送（${message.id}）${targetId ? ` → ${targetId}` : ""}。` }],
+				details: { jobId, targetId, messageId: message.id },
 			};
 		},
 	});

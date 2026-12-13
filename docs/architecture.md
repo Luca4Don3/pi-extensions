@@ -72,7 +72,14 @@ pi 工具调用
 4. **worktree**：独立工作树，跳过写锁；派发时自动清理已退出进程留下的 clean 残留，dirty 保留
 5. **codemode**：不从父会话继承；agent 或调用参数显式启用才加入。未启用时用 `--exclude-tools codemode` 覆盖 settings；MCP 使用 codemode exposure 时仍会自动激活，需在 `mcp.json` 设 `autoEnableCodemode: false` 才能严格关闭
 6. **forkTurns**：派发时从当前分支取 user/assistant 文本快照，最多 12 KiB；不包含 system prompt、工具结果或工具调用
-7. **后台任务**：`background: true` 立即返回 jobId；job 元数据与子 session 落盘，重启后旧 running 标记 interrupted；`taskId` 可续聊；session_shutdown 取消运行中任务；支持 single
+7. **后台任务**：`background: true` 立即返回 jobId；job 元数据与子 session 落盘，重启后旧 running 标记 interrupted；`taskId` 可续聊；session_shutdown 等待收尾；支持 single
+8. **live RPC**：`background + live` 使用 `pi --mode rpc` 长连接；写锁/verify/JSON 按轮执行；`send` 运行中 steer；worktree 在 close/退出时提交并清理
+9. **线程图**：job 记录 `rootJobId`/`depth`/`path`/`resumedFromJobId`；`graph` 输出完整图
+10. **双向 mailbox**：文件邮箱保存在 job 目录，`subagent-message`/`subagent-inbox` 与父代理 `inbox`/`wait_agent` 互通，单 job 最多保留 200 条
+11. **任务树 UI**：`/subagent-jobs` 与 `tree` 展示层级和 handback
+12. **Magpie 默认**：默认关闭，`PI_SUBAGENT_MAGPIE_ROUTING=true` 时读取 Pi settings / 远端 Magpie 配置；本地 registry 缺失路由组时查询远端 `/v1/models`（30 秒缓存）
+13. **分类器 tripwire**：`inputClassifier` 在 spawn 前调用 decision model，失败/命中阈值 fail closed；用量计入预算
+14. **HITL**：`requiresApproval` 在 spawn 前通过宿主 UI 确认
 
 获取顺序：写锁 → per-agent → 共享池。排队期间取消会立即退出。
 

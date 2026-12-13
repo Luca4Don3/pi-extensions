@@ -245,6 +245,12 @@ test("send 将任务排队，当前 job 完成后自动续聊", async () => {
 test("tree 展示父子层级，message 写入 mailbox", async () => {
 	const parent = backgroundModule.createBackgroundJob("bg", "parent task");
 	const child = backgroundModule.createBackgroundJob("bg", "child task", { parentJobId: parent.id });
+	assert.equal(child.rootJobId, parent.rootJobId);
+	assert.equal(child.depth, parent.depth + 1);
+	assert.ok(child.path.startsWith(`${parent.path}/`));
+	const graph = await jobs({ action: "graph" });
+	const graphRows = JSON.parse(graph.content[0].text);
+	assert.equal(graphRows.find((row) => row.id === child.id)?.parentJobId, parent.id);
 	const tree = await jobs({ action: "tree" });
 	assert.match(tree.content[0].text, new RegExp(parent.id));
 	assert.match(tree.content[0].text, new RegExp(child.id));
@@ -268,19 +274,24 @@ test("子代理可通过 mailbox 工具回传消息，父代理可 inbox/wait_ag
 	const messageTool = tools.find((tool) => tool.name === "subagent-message");
 	const inboxTool = tools.find((tool) => tool.name === "subagent-inbox");
 	assert.ok(messageTool && inboxTool);
+	const peer = backgroundModule.createBackgroundJob("bg", "peer task");
 	const previous = process.env.PI_SUBAGENT_JOB_ID;
 	process.env.PI_SUBAGENT_JOB_ID = job.id;
 	try {
 		const sent = await messageTool.execute("id", { text: "child report" }, undefined, undefined, ctx);
 		assert.match(sent.content[0].text, /消息已发送/);
+		const waited = await jobs({ action: "wait_agent", jobId: job.id, fromJobId: job.id, afterTs: 0, timeoutMs: 500 });
+		assert.match(waited.content[0].text, /child report/);
+		const peerSent = await messageTool.execute("id", { text: "peer note", to: peer.id }, undefined, undefined, ctx);
+		assert.match(peerSent.content[0].text, new RegExp(peer.id));
+		const peerInbox = await jobs({ action: "inbox", jobId: peer.id });
+		assert.match(peerInbox.content[0].text, /peer note/);
 		const inbox = await jobs({ action: "inbox", jobId: job.id });
 		assert.match(inbox.content[0].text, /child report/);
 		const parentSent = await jobs({ action: "message", jobId: job.id, text: "parent note" });
 		assert.match(parentSent.content[0].text, /mailbox/);
 		const childInbox = await inboxTool.execute("id", {}, undefined, undefined, ctx);
 		assert.match(childInbox.content[0].text, /parent note/);
-		const waited = await jobs({ action: "wait_agent", jobId: job.id, fromJobId: job.id, afterTs: 0, timeoutMs: 500 });
-		assert.match(waited.content[0].text, /child report/);
 	} finally {
 		if (previous === undefined) delete process.env.PI_SUBAGENT_JOB_ID;
 		else process.env.PI_SUBAGENT_JOB_ID = previous;

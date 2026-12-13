@@ -40,6 +40,7 @@ import {
 	failBackgroundJob,
 	getBackgroundJob,
 	isBackgroundSessionRunning,
+	type BackgroundJob,
 	takeQueuedTask,
 } from "./background.js";
 import { notifyBackgroundJob } from "./background-tool.js";
@@ -113,6 +114,7 @@ export async function executeSubagent(
 			let selectedAgent = params.agent?.trim() || undefined;
 			let resumeSession: { id: string; dir: string } | undefined;
 			let resumeCwd: string | undefined;
+			let resumeJob: BackgroundJob | undefined;
 			if (params.taskId) {
 				if (params.tasks || params.chain) {
 					return selectionError("taskId 仅支持 single 模式。");
@@ -133,6 +135,7 @@ export async function executeSubagent(
 					return selectionError(`后台任务 ${job.id} 仍在运行；请先 wait 或 cancel。`);
 				}
 				selectedAgent = job.agent;
+				resumeJob = job;
 				resumeSession = { id: job.sessionId, dir: job.sessionDir };
 				resumeCwd = job.cwd;
 			}
@@ -517,12 +520,18 @@ export async function executeSubagent(
 			const launchBackground = (
 				agentName: string,
 				task: string,
-				options: { cwd?: string; session?: { id: string; dir: string }; parentJobId?: string } = {},
+				options: {
+					cwd?: string;
+					session?: { id: string; dir: string };
+					parentJobId?: string;
+					resumedFromJobId?: string;
+				} = {},
 			) => {
 				const job = createBackgroundJob(agentName, task, {
 					cwd: options.cwd ?? ctx.cwd,
 					...(options.session ? { sessionId: options.session.id, sessionDir: options.session.dir } : {}),
 					...(options.parentJobId ? { parentJobId: options.parentJobId } : {}),
+					...(options.resumedFromJobId ? { resumedFromJobId: options.resumedFromJobId } : {}),
 				});
 				const controls = {
 					recordUsage,
@@ -777,6 +786,9 @@ export async function executeSubagent(
 				const job = launchBackground(selectedAgent, params.task, {
 					cwd: params.cwd ?? resumeCwd ?? ctx.cwd,
 					session: resumeSession,
+					...(resumeJob
+						? { parentJobId: resumeJob.parentJobId, resumedFromJobId: resumeJob.id }
+						: {}),
 				});
 				return {
 					content: [
