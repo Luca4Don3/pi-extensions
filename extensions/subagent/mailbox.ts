@@ -12,6 +12,14 @@ import * as path from "node:path";
 
 export const MAILBOX_JOB_ID_ENV = "PI_SUBAGENT_JOB_ID";
 const MAX_MAILBOX_FILES = 200;
+let lastMessageTs = 0;
+
+/** 进程内单调时间戳，避免同一毫秒内随机 ID 打乱裁剪顺序。 */
+function nextMessageTs(): number {
+	const now = Date.now();
+	lastMessageTs = now > lastMessageTs ? now : lastMessageTs + 1;
+	return lastMessageTs;
+}
 
 export interface MailboxMessage {
 	id: string;
@@ -46,7 +54,7 @@ export function appendMailboxMessage(
 		from: input.from,
 		to: input.to,
 		text: input.text,
-		ts: Date.now(),
+		ts: nextMessageTs(),
 	};
 	fs.writeFileSync(path.join(dir, `${message.ts}-${message.id}.json`), JSON.stringify(message), {
 		encoding: "utf8",
