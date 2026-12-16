@@ -21,14 +21,15 @@ import { loadOutputSchema, validateAgainstSchema } from "./output-schema.js";
 import { getWriteLock } from "./write-lock.js";
 import { runAcceptance, type AcceptanceExec } from "./acceptance.js";
 import type { ResolvedModelConfig } from "./model-config.js";
-import { accumulateUsage, createUsageStats } from "./usage.js";
-import type { SingleResult } from "./types.js";
+import { accumulateUsage, buildUsageRecord, createUsageStats } from "./usage.js";
+import type { RecordUsage, SingleResult } from "./types.js";
 
 export interface LiveCallbacks {
 	onRunning: () => void;
-	onResult: (result: SingleResult) => void;
+	onResult: (result: SingleResult) => void | Promise<void>;
 	onError: (error: unknown) => void;
 	onPromise: (promise: Promise<void>) => void;
+	onStopped?: () => void;
 }
 
 export interface LiveInput {
@@ -43,6 +44,9 @@ export interface LiveInput {
 	codemode?: boolean;
 	timeoutMs: number;
 	session: { id: string; dir: string };
+	signal?: AbortSignal;
+	recordUsage?: RecordUsage;
+	maxTurns?: number;
 	writes?: boolean;
 	verify?: string;
 	verifyTimeoutMs?: number;
@@ -66,6 +70,8 @@ interface LiveSession {
 	tempPromptPath: string;
 	/** stop 时取消 idle 等待，避免留下 30 分钟定时器。 */
 	stopController: AbortController;
+	/** 解绑外部 job.controller.signal 监听。 */
+	detachExternalSignal?: () => void;
 }
 
 const sessions = new Map<string, LiveSession>();
@@ -78,13 +84,20 @@ function writePrompt(agentName: string, prompt: string): { dir: string; filePath
 	return { dir, filePath };
 }
 
+function isCodemodeEnabled(agent: AgentConfig, requestedCodemode?: boolean): boolean {
+	const codemode = requestedCodemode ?? agent.codemode;
+	const denied = new Set((agent.disallowedTools ?? []).map((tool) => tool.trim()).filter(Boolean));
+	return (
+		!denied.has("codemode") &&
+		(codemode === true || (codemode === undefined && Boolean(agent.tools?.includes("codemode"))))
+	);
+}
+
 function toolArguments(agent: AgentConfig, requestedCodemode?: boolean): string[] {
 	const args: string[] = [];
 	const codemode = requestedCodemode ?? agent.codemode;
 	const denied = new Set((agent.disallowedTools ?? []).map((tool) => tool.trim()).filter(Boolean));
-	const codemodeEnabled =
-		!denied.has("codemode") &&
-		(codemode === true || (codemode === undefined && Boolean(agent.tools?.includes("codemode"))));
+	const codemodeEnabled = isCodemodeEnabled(agent, requestedCodemode);
 	const exclude = new Set<string>();
 	if (agent.tools && agent.tools.length > 0) {
 		let tools = agent.tools.filter((tool) => !denied.has(tool));
@@ -123,7 +136,10 @@ async function buildArgs(input: LiveInput): Promise<{ args: string[]; tempDir: s
 	}
 	args.push("--no-prompt-templates");
 	if (agent.inheritContextFiles === false) args.push("--no-context-files");
-	if (agent.extensions === "none" && !agent.tools?.includes("subagent")) args.push("--no-extensions");
+	const codemodeEnabled = isCodemodeEnabled(agent, input.codemode);
+	if (agent.extensions === "none" && !agent.tools?.includes("subagent") && !codemodeEnabled) {
+		args.push("--no-extensions");
+	}
 	args.push("--model", modelConfig.model, "--thinking", modelConfig.thinkingLevel);
 	args.push(...toolArguments(agent, input.codemode));
 
@@ -143,16 +159,20 @@ async function buildArgs(input: LiveInput): Promise<{ args: string[]; tempDir: s
 	return { args, tempDir: temp.dir, tempPromptPath: temp.filePath };
 }
 
-function makeResult(input: LiveInput, messages: Message[]): SingleResult {
+function makeResult(input: LiveInput, task: string, messages: Message[]): SingleResult {
 	const usage = createUsageStats();
 	for (const message of messages) {
-		if (message.role === "assistant") accumulateUsage(usage, message.usage as never);
+		if (message.role === "assistant") {
+			accumulateUsage(usage, message.usage as never);
+			const usageRecord = buildUsageRecord(input.agentName, message as never);
+			if (usageRecord) input.recordUsage?.(usageRecord);
+		}
 	}
 	const lastAssistant = [...messages].reverse().find((message) => message.role === "assistant");
 	const result: SingleResult = {
 		agent: input.agentName,
 		agentSource: input.agent.source,
-		task: input.task,
+		task,
 		exitCode: 0,
 		messages,
 		stderr: "",
@@ -162,6 +182,20 @@ function makeResult(input: LiveInput, messages: Message[]): SingleResult {
 		stopReason: lastAssistant?.stopReason,
 		maxOutputChars: input.maxOutputChars,
 	};
+	if (input.maxTurns && usage.turns > input.maxTurns) {
+		result.stopReason = "turns";
+		result.failureKind = "turns";
+		result.errorMessage = `子代理超过最大轮次 ${input.maxTurns}`;
+		return result;
+	}
+	if (lastAssistant?.stopReason === "error") {
+		result.failureKind = "model";
+		result.errorMessage =
+			("errorMessage" in lastAssistant && typeof lastAssistant.errorMessage === "string"
+				? lastAssistant.errorMessage
+				: undefined) || "模型返回错误";
+		return result;
+	}
 	if (!hasTextOutput(messages)) {
 		result.stopReason = "empty";
 		result.failureKind = "empty";
@@ -224,16 +258,18 @@ async function applyAcceptance(input: LiveInput, result: SingleResult): Promise<
 	}
 }
 
-function waitForIdleOrAbort(
+function createIdleWaiter(
 	client: RpcClient,
 	signal: AbortSignal,
 	timeoutMs: number,
-): Promise<void> {
-	if (signal.aborted) return Promise.resolve();
-	return new Promise<void>((resolve, reject) => {
-		let settled = false;
+): { promise: Promise<void>; cancel: () => void } {
+	if (signal.aborted) return { promise: Promise.resolve(), cancel: () => {} };
+	let settled = false;
+	let cleanup = () => {};
+	const promise = new Promise<void>((resolve, reject) => {
 		let unsubscribe: (() => void) | undefined;
-		const cleanup = () => {
+		cleanup = () => {
+			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
 			unsubscribe?.();
@@ -254,28 +290,40 @@ function waitForIdleOrAbort(
 		});
 		signal.addEventListener("abort", onAbort, { once: true });
 	});
+	return { promise, cancel: cleanup };
 }
 
 async function runTurn(session: LiveSession, task: string): Promise<void> {
 	const { client, input, callbacks } = session;
+	if (session.stopController.signal.aborted) return;
 	session.running = true;
 	callbacks.onRunning();
 	const turn = async () => {
-		await client.prompt(`Task: ${task}`);
-		await waitForIdleOrAbort(client, session.stopController.signal, input.timeoutMs);
+		if (session.stopController.signal.aborted) return;
+		// 在 prompt 发出前订阅 agent_settled，避免快响应在 await prompt 恢复前丢失事件。
+		const idle = createIdleWaiter(client, session.stopController.signal, input.timeoutMs);
+		try {
+			await client.prompt(`Task: ${task}`);
+			await idle.promise;
+		} finally {
+			idle.cancel();
+		}
 		if (session.stopController.signal.aborted) return;
 		const all = (await client.getMessages()) as unknown[];
+		if (session.stopController.signal.aborted) return;
 		const messages = all.slice(session.previousCount) as Message[];
 		session.previousCount = all.length;
-		const result = makeResult(input, messages);
+		const result = makeResult(input, task, messages);
 		await applyOutputContract(input, result);
 		await applyAcceptance(input, result);
-		callbacks.onResult(result);
+		if (session.stopController.signal.aborted) return;
+		await callbacks.onResult(result);
 	};
 	try {
-		if (input.writes) await getWriteLock(input.cwd).run(turn);
+		if (input.writes) await getWriteLock(input.cwd).run(turn, session.stopController.signal);
 		else await turn();
 	} catch (error) {
+		if (session.stopController.signal.aborted) return;
 		callbacks.onError(error);
 		void stopLiveSession(session.jobId);
 	} finally {
@@ -302,7 +350,13 @@ export async function startLiveSession(input: LiveInput, callbacks: LiveCallback
 	// live 会话在当前轮结束后才回读消息，无法在轮内转发 supervisor 提问；
 	// 明确禁用，避免子代理调用后一直等待。
 	env.PI_SUBAGENT_SUPERVISOR_DISABLED = "1";
-	const cliPath = process.env.PI_SUBAGENT_RPC_CLI?.trim() || process.argv[1] || undefined;
+	const envCli = process.env.PI_SUBAGENT_RPC_CLI?.trim();
+	const currentScript = process.argv[1];
+	const validScript =
+		currentScript && !currentScript.startsWith("/$bunfs/root/") && fs.existsSync(currentScript)
+			? currentScript
+			: undefined;
+	const cliPath = envCli || validScript || undefined;
 	const client = new RpcClient({
 		cwd: input.cwd,
 		env: env as Record<string, string>,
@@ -332,6 +386,17 @@ export async function startLiveSession(input: LiveInput, callbacks: LiveCallback
 		tempPromptPath,
 		stopController: new AbortController(),
 	};
+	const onExternalAbort = () => {
+		void stopLiveSession(input.jobId);
+	};
+	if (input.signal) {
+		if (input.signal.aborted) {
+			session.stopController.abort();
+		} else {
+			input.signal.addEventListener("abort", onExternalAbort, { once: true });
+			session.detachExternalSignal = () => input.signal?.removeEventListener("abort", onExternalAbort);
+		}
+	}
 	sessions.set(input.jobId, session);
 	session.promise = runTurn(session, input.task);
 	callbacks.onPromise(session.promise);
@@ -340,12 +405,19 @@ export async function startLiveSession(input: LiveInput, callbacks: LiveCallback
 
 export function sendLiveTask(jobId: string, task: string): "steered" | "started" | "not-live" {
 	const session = sessions.get(jobId);
-	if (!session) return "not-live";
+	if (!session || session.stopController.signal.aborted) return "not-live";
 	if (session.running) {
 		void session.client.steer(task).catch(() => {
-			// steer 可能刚好错过运行窗口；退化为当前 session 的下一轮。
-			session.promise = runTurn(session, task);
-			session.callbacks.onPromise(session.promise);
+			if (session.stopController.signal.aborted || !sessions.has(jobId)) return;
+			// steer 错过运行窗口时，等当前轮收尾后再启动下一轮，避免双 runTurn 并发。
+			const next = session.promise
+				.catch(() => undefined)
+				.then(() => {
+					if (session.stopController.signal.aborted || !sessions.has(jobId)) return;
+					return runTurn(session, task);
+				});
+			session.promise = next;
+			session.callbacks.onPromise(next);
 		});
 		return "steered";
 	}
@@ -375,7 +447,9 @@ export async function stopLiveSession(jobId: string): Promise<void> {
 	const session = sessions.get(jobId);
 	if (!session) return;
 	sessions.delete(jobId);
+	session.detachExternalSignal?.();
 	session.stopController.abort();
+	session.callbacks.onStopped?.();
 	await settleBeforeStop(session.client.abort());
 	await settleBeforeStop(session.client.stop());
 	cleanup(session);

@@ -67,29 +67,63 @@ function processAlive(pid: number): boolean {
 	}
 }
 
-async function removeIfStale(file: string): Promise<void> {
-	const info = await readLockFile(file);
-	if (!info) {
+const REAP_STALE_MS = 30_000;
+
+function isStaleLockInfo(info: LockFileInfo): boolean {
+	// 本机进程只要仍存活就不抢锁，即使持锁超过 30 分钟（长任务合法）。
+	// 仅本机进程不存在，或跨主机超过 30 分钟时才清理。
+	return info.host === os.hostname()
+		? !processAlive(info.pid)
+		: Date.now() - info.createdAt > LOCK_STALE_MS;
+}
+
+async function acquireReapLock(reapFile: string): Promise<boolean> {
+	try {
+		await fs.promises.writeFile(reapFile, String(process.pid), { flag: "wx", mode: 0o600 });
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
 		try {
-			const stat = await fs.promises.stat(file);
-			if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) await fs.promises.unlink(file);
+			const stat = await fs.promises.stat(reapFile);
+			if (Date.now() - stat.mtimeMs > REAP_STALE_MS) {
+				await fs.promises.unlink(reapFile);
+			}
 		} catch {
 			// 并发清理时忽略。
 		}
-		return;
+		return false;
 	}
-	// 本机进程只要仍存活就不抢锁，即使持锁超过 30 分钟（长任务合法）。
-	// 仅本机进程不存在，或跨主机/损坏文件超过 30 分钟时才清理。
-	const stale =
-		info.host === os.hostname()
-			? !processAlive(info.pid)
-			: Date.now() - info.createdAt > LOCK_STALE_MS;
-	if (stale) {
+}
+
+async function removeIfStale(file: string): Promise<void> {
+	const initial = await readLockFile(file);
+	if (initial) {
+		if (!isStaleLockInfo(initial)) return;
+	} else {
 		try {
-			await fs.promises.unlink(file);
+			const stat = await fs.promises.stat(file);
+			if (Date.now() - stat.mtimeMs <= LOCK_STALE_MS) return;
 		} catch {
-			// 已被其他进程清理。
+			return;
 		}
+	}
+	// 用短期独占 reap 锁串行化死锁清理并二次校验 token/状态，避免误删其他进程刚创建的新活锁。
+	const reapFile = `${file}.reap`;
+	if (!(await acquireReapLock(reapFile))) return;
+	try {
+		const current = await readLockFile(file);
+		if (current) {
+			if (!isStaleLockInfo(current)) return;
+			if (initial && current.token !== initial.token) return;
+		} else {
+			const stat = await fs.promises.stat(file);
+			if (Date.now() - stat.mtimeMs <= LOCK_STALE_MS) return;
+		}
+		await fs.promises.unlink(file);
+	} catch {
+		// 已被其他进程清理。
+	} finally {
+		await fs.promises.unlink(reapFile).catch(() => {});
 	}
 }
 

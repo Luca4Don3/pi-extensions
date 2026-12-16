@@ -33,16 +33,29 @@ export interface MailboxMessage {
 }
 
 function safeId(value: string): string {
-	return value.replace(/[^\w.-]+/g, "_").slice(0, 120) || "unknown";
+	const safe = value
+		.replace(/[^\w.-]+/g, "_")
+		.replace(/\.{2,}/g, "_")
+		.replace(/^[._]+|[._]+$/g, "")
+		.slice(0, 120);
+	return safe || "unknown";
 }
 
 export function mailboxRoot(env: NodeJS.ProcessEnv = process.env): string {
 	const configured = env.PI_SUBAGENT_JOB_DIR?.trim();
-	return path.join(configured || path.join(os.tmpdir(), "pi-subagent-jobs"), "mailboxes");
+	return configured
+		? path.resolve(configured, "mailboxes")
+		: path.join(os.tmpdir(), "pi-subagent-jobs", "mailboxes");
 }
 
 export function mailboxDirectory(jobId: string, env: NodeJS.ProcessEnv = process.env): string {
-	return path.join(mailboxRoot(env), safeId(jobId));
+	const root = path.resolve(mailboxRoot(env));
+	const target = path.resolve(root, safeId(jobId));
+	const rel = path.relative(root, target);
+	if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+		return path.join(root, "unknown");
+	}
+	return target;
 }
 
 export function appendMailboxMessage(
@@ -62,14 +75,21 @@ export function appendMailboxMessage(
 		...(input.questionId ? { questionId: input.questionId } : {}),
 		...(input.replyTo ? { replyTo: input.replyTo } : {}),
 	};
-	fs.writeFileSync(path.join(dir, `${message.ts}-${message.id}.json`), JSON.stringify(message), {
+	const target = path.join(dir, `${message.ts}-${message.id}.json`);
+	const tmp = path.join(dir, `.tmp-${randomUUID()}`);
+	fs.writeFileSync(tmp, JSON.stringify(message), {
 		encoding: "utf8",
 		mode: 0o600,
 	});
+	fs.renameSync(tmp, target);
 	try {
 		const names = fs.readdirSync(dir).filter((name) => name.endsWith(".json")).sort();
 		for (const name of names.slice(0, Math.max(0, names.length - MAX_MAILBOX_FILES))) {
-			fs.unlinkSync(path.join(dir, name));
+			try {
+				fs.unlinkSync(path.join(dir, name));
+			} catch {
+				// 并发清理时单个文件可能已删除，继续清理其余文件。
+			}
 		}
 	} catch {
 		// 并发清理不影响消息写入。
@@ -98,6 +118,21 @@ export function readMailboxMessages(jobId: string, env: NodeJS.ProcessEnv = proc
 	return messages;
 }
 
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+	if (signal?.aborted) return Promise.resolve();
+	return new Promise((resolve) => {
+		const onAbort = () => {
+			clearTimeout(timer);
+			resolve();
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
 /** 等待新的邮箱消息；用于父代理 wait_agent。 */
 export async function waitForMailboxMessage(
 	jobId: string,
@@ -107,15 +142,20 @@ export async function waitForMailboxMessage(
 	const pollMs = Math.max(50, options.pollMs ?? 200);
 	const deadline = Date.now() + timeoutMs;
 	const after = options.afterTs ?? 0;
-	while (Date.now() < deadline) {
-		if (options.signal?.aborted) return undefined;
-		const found = readMailboxMessages(jobId)
+	const check = () =>
+		readMailboxMessages(jobId)
 			.filter((message) => message.ts > after)
 			.find((message) => !options.from || message.from === options.from);
+	while (Date.now() < deadline) {
+		if (options.signal?.aborted) return undefined;
+		const found = check();
 		if (found) return found;
-		await new Promise((resolve) => setTimeout(resolve, pollMs));
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) break;
+		await sleepAbortable(Math.min(pollMs, remaining), options.signal);
 	}
-	return undefined;
+	if (options.signal?.aborted) return undefined;
+	return check();
 }
 
 /** 等待父代理对某条 supervisor 问题的回复。 */
@@ -127,13 +167,18 @@ export async function waitForSupervisorReply(
 	const timeoutMs = Math.max(100, options.timeoutMs ?? 600_000);
 	const pollMs = Math.max(50, options.pollMs ?? 200);
 	const deadline = Date.now() + timeoutMs;
-	while (Date.now() < deadline) {
-		if (options.signal?.aborted) return undefined;
-		const reply = readMailboxMessages(jobId).find(
+	const check = () =>
+		readMailboxMessages(jobId).find(
 			(message) => message.kind === "reply" && message.replyTo === questionId,
 		);
+	while (Date.now() < deadline) {
+		if (options.signal?.aborted) return undefined;
+		const reply = check();
 		if (reply) return reply;
-		await new Promise((resolve) => setTimeout(resolve, pollMs));
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) break;
+		await sleepAbortable(Math.min(pollMs, remaining), options.signal);
 	}
-	return undefined;
+	if (options.signal?.aborted) return undefined;
+	return check();
 }

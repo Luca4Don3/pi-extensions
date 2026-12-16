@@ -12,8 +12,9 @@ export interface ModelCheck {
 }
 
 function formatSuggestions(candidates: readonly string[], query: string): string[] {
-	const base = query.split("/").pop() ?? query;
+	const base = query.split("/").filter(Boolean).pop() ?? query;
 	const lower = base.toLowerCase();
+	if (!lower) return [];
 	const matches = candidates.filter((id) => id.toLowerCase().includes(lower));
 	return matches.slice(0, 5);
 }

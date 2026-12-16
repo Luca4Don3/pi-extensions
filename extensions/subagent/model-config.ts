@@ -32,17 +32,21 @@ export function resolveModelConfig(
 	// `inherit` 显式继承父会话模型，便于 agent 定义在不锁定具体模型时声明意图。
 	const parentModel = parent.model ? `${parent.model.provider}/${parent.model.id}` : undefined;
 	const inheritParent = overrideModel?.toLowerCase() === "inherit";
-	const model = inheritParent ? parentModel : (overrideModel ?? parentModel);
-	if (!model) {
+	const rawModel = inheritParent ? parentModel : (overrideModel ?? parentModel);
+	if (!rawModel) {
 		throw new Error("主会话没有可继承的模型，请先选择模型或明确指定本次调用的模型。");
 	}
+	const lowerRawModel = rawModel.toLowerCase();
+	const rawSuffix = THINKING_LEVELS.find((level) => lowerRawModel.endsWith(`:${level}`));
+	const model = rawSuffix ? rawModel.slice(0, -(rawSuffix.length + 1)) : rawModel;
 
 	const ceiling = THINKING_LEVELS.indexOf(parent.thinkingLevel);
 	if (ceiling < 0) throw new Error("无法确认主会话的思考等级，拒绝启动子代理。");
 
-	// 显式参数优先于模型后缀；两种入口都必须通过上限检查。
-	const suffixLevel = overrideModel
-		? THINKING_LEVELS.find((level) => overrideModel.endsWith(`:${level}`))
+	// 显式参数优先于模型后缀；两种入口都必须通过上限检查（后缀匹配不区分大小写）。
+	const lowerOverride = overrideModel?.toLowerCase();
+	const suffixLevel = lowerOverride
+		? THINKING_LEVELS.find((level) => lowerOverride.endsWith(`:${level}`))
 		: undefined;
 	const requestedLevel = overrides.thinking ?? suffixLevel;
 	if (requestedLevel !== undefined) {

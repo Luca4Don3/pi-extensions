@@ -26,12 +26,14 @@ test("未设置或全空白时不限制", () => {
 	assert.equal(resolveModelScope({ [MODEL_SCOPE_ENV]: " , , " }), undefined);
 });
 
-test("inherit 展开为父模型", () => {
+test("inherit 展开为父模型，无父模型时 fail-closed 拒绝所有模型", () => {
 	assert.deepEqual(
 		resolveModelScope({ [MODEL_SCOPE_ENV]: "inherit, magpie/*" }, "magpie/cloud/x"),
 		["magpie/cloud/x", "magpie/*"],
 	);
-	assert.equal(resolveModelScope({ [MODEL_SCOPE_ENV]: "inherit" }, undefined), undefined);
+	const emptyScope = resolveModelScope({ [MODEL_SCOPE_ENV]: "inherit" }, undefined);
+	assert.deepEqual(emptyScope, []);
+	assert.equal(isModelAllowed("any/model", emptyScope), false);
 });
 
 test("thinking 后缀不影响匹配", () => {

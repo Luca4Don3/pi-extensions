@@ -14,7 +14,7 @@ export async function readGitStatus(cwd: string): Promise<string | undefined> {
 			cwd,
 			encoding: "utf8",
 			timeout: 5000,
-			maxBuffer: 64 * 1024,
+			maxBuffer: 1024 * 1024,
 		});
 		const text = stdout.trim();
 		if (!text) return undefined;

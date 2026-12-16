@@ -109,8 +109,8 @@ export default function (pi: ExtensionAPI) {
 			"Do not poll a background subagent. Use subagent-jobs wait (bounded timeout) when its result is needed, or continue other work and let the completion notification arrive.",
 		],
 		parameters: BackgroundJobsParams,
-		execute: async (_toolCallId, params) => {
-			const result = await executeBackgroundJobs(params);
+		execute: async (_toolCallId, params, signal) => {
+			const result = await executeBackgroundJobs(params, signal);
 			return {
 				content: [{ type: "text" as const, text: result.text }],
 				details: { action: params.action, jobId: params.jobId },

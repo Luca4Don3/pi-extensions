@@ -37,15 +37,18 @@ import { buildParentContext } from "./parent-context.js";
 import {
 	completeBackgroundJob,
 	createBackgroundJob,
+	drainQueuedTasks,
 	failBackgroundJob,
 	getBackgroundJob,
 	isBackgroundSessionRunning,
+	markBackgroundCancelled,
+	markBackgroundRunning,
+	recordBackgroundWorktree,
 	type BackgroundJob,
 	takeQueuedTask,
 } from "./background.js";
 import { notifyBackgroundJob, notifySupervisorQuestion } from "./background-tool.js";
 import { appendAudit, shouldPersistOutput, writeArtifact } from "./artifact.js";
-import { markBackgroundRunning, recordBackgroundWorktree } from "./background.js";
 import { startLiveSession } from "./live-runner.js";
 import { inferWrites } from "./write-lock.js";
 import { createWorktree, finalizeWorktree, type WorktreeInfo } from "./worktree.js";
@@ -229,6 +232,20 @@ export async function executeSubagent(
 					// or persist full subagent transcripts unless a separate explicit workflow is added.
 					results: results.map((r) => compactResultForDetails(r, getResultOutputLimit(r))),
 				});
+
+			if (modeCount !== 1) {
+				const available = formatAvailableAgents(agents);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Invalid parameters. Provide exactly one mode.\nAvailable agents: ${available}`,
+						},
+					],
+					details: makeDetails("single")([]),
+					isError: true,
+				};
+			}
 
 			// Pi 1.8.0+ 提供 appendUsage：子代理用量计入父会话 footer 与会话成本统计。
 			// 旧版宿主没有该方法，保持“仅展示在工具详情中”的行为。
@@ -463,19 +480,6 @@ export async function executeSubagent(
 				};
 			}
 
-			if (modeCount !== 1) {
-				const available = formatAvailableAgents(agents);
-				return {
-					content: [
-						{
-							type: "text",
-							text: `Invalid parameters. Provide exactly one mode.\nAvailable agents: ${available}`,
-						},
-					],
-					details: makeDetails("single")([]),
-				};
-			}
-
 			if (params.background && (hasTasks || hasChain)) {
 				return {
 					content: [{ type: "text", text: "background 仅支持 single 模式；parallel/chain 请使用前台等待。" }],
@@ -525,6 +529,7 @@ export async function executeSubagent(
 					session?: { id: string; dir: string };
 					parentJobId?: string;
 					resumedFromJobId?: string;
+					followUps?: string[];
 				} = {},
 			) => {
 				const job = createBackgroundJob(agentName, task, {
@@ -532,6 +537,7 @@ export async function executeSubagent(
 					...(options.session ? { sessionId: options.session.id, sessionDir: options.session.dir } : {}),
 					...(options.parentJobId ? { parentJobId: options.parentJobId } : {}),
 					...(options.resumedFromJobId ? { resumedFromJobId: options.resumedFromJobId } : {}),
+					...(options.followUps?.length ? { followUps: options.followUps } : {}),
 				});
 				const controls = {
 					recordUsage,
@@ -562,17 +568,35 @@ export async function executeSubagent(
 					getAgentOutputLimit(agentName),
 					controls,
 				)
-					.then((result) => {
+					.then(async (result) => {
 						addUsage(spent, result.usage);
 						completeBackgroundJob(job, result);
 						notifyBackgroundJob(pi, job);
 						if (job.status === "completed") {
 							const next = takeQueuedTask(job);
 							if (next) {
+								const rest = drainQueuedTasks(job);
+								const budgetReason = budgetExceeded(budget, spent);
+								const guardError =
+									budgetReason ??
+									validateTaskInput(agentName, next) ??
+									(await classifyInput(agentName, next));
+								if (guardError) {
+									const rejected = createBackgroundJob(agentName, next, {
+										cwd: job.cwd,
+										sessionId: job.sessionId,
+										sessionDir: job.sessionDir,
+										parentJobId: job.id,
+									});
+									failBackgroundJob(rejected, new Error(guardError));
+									notifyBackgroundJob(pi, rejected);
+									return;
+								}
 								launchBackground(agentName, next, {
 									cwd: job.cwd,
 									session: { id: job.sessionId, dir: job.sessionDir },
 									parentJobId: job.id,
+									followUps: rest,
 								});
 							}
 						}
@@ -665,27 +689,32 @@ export async function executeSubagent(
 				const job = createBackgroundJob(selectedAgent, params.task, { cwd: liveCwd, live: true });
 				const callbacks = {
 					onRunning: () => markBackgroundRunning(job),
-					onResult: (result: SingleResult) => {
+					onStopped: () => markBackgroundCancelled(job),
+					onResult: async (result: SingleResult) => {
 						addUsage(spent, result.usage);
-						completeBackgroundJob(job, result);
 						const output = getFinalOutput(result.messages);
 						if (sessionId && shouldPersistOutput(output)) {
-							void writeArtifact({
-								sessionId,
-								agent: selectedAgent!,
-								task: params.task!,
-								output,
-								model: result.model,
-								usage: result.usage,
-								status: result.failureKind ? `failed (${result.failureKind})` : "ok",
-							}).then((artifact) => {
+							try {
+								const artifact = await writeArtifact({
+									sessionId,
+									agent: selectedAgent!,
+									task: result.task,
+									output,
+									model: result.model,
+									usage: result.usage,
+									status: result.failureKind ? `failed (${result.failureKind})` : "ok",
+								});
 								result.artifactPath = artifact.path;
-							}).catch(() => {});
+								result.artifactTruncated = artifact.truncated;
+							} catch {
+								// 落盘失败不影响任务结果。
+							}
 						}
+						completeBackgroundJob(job, result);
 						if (sessionId) {
 							void appendAudit(sessionId, {
 								agent: selectedAgent!,
-								task: params.task!.slice(0, 200),
+								task: result.task.slice(0, 200),
 								exitCode: result.exitCode,
 								failureKind: result.failureKind,
 								stopReason: result.stopReason,
@@ -722,6 +751,9 @@ export async function executeSubagent(
 							codemode: params.codemode,
 							timeoutMs: resolveTimeout(selectedAgent),
 							session: { id: job.sessionId, dir: job.sessionDir },
+							signal: job.controller.signal,
+							recordUsage,
+							maxTurns: resolveMaxTurns(selectedAgent),
 							writes: inferWrites(liveAgent),
 							verify: liveAgent.verify,
 							verifyTimeoutMs: resolveAcceptanceTimeout(liveAgent, DEFAULT_ACCEPTANCE_TIMEOUT_MS),
@@ -805,7 +837,10 @@ export async function executeSubagent(
 
 
 			if (resolvedChain && resolvedChain.length > 0) {
-				if (params.worktree) {
+				const chainUsesWorktree =
+					Boolean(params.worktree) ||
+					resolvedChain.some((step) => agents.find((a) => a.name === step.agent)?.worktree);
+				if (chainUsesWorktree) {
 					return {
 						content: [
 							{
@@ -943,6 +978,7 @@ export async function executeSubagent(
 							},
 						],
 						details: makeDetails("parallel")([]),
+						isError: true,
 					};
 
 				// Track all results for streaming updates
@@ -1004,10 +1040,10 @@ export async function executeSubagent(
 							t.cwd,
 							undefined,
 							combinedSignal,
-							// 保留各子任务最新输出与用量，取消后也要更新最终状态。
+							// 保留各子任务最新输出与用量；运行中保持 exitCode: -1 直到任务真正完成。
 							(partial) => {
 								if (partial.details?.results[0]) {
-									allResults[index] = partial.details.results[0];
+									allResults[index] = { ...partial.details.results[0], exitCode: -1 };
 									emitParallelUpdate();
 								}
 							},
@@ -1107,6 +1143,7 @@ export async function executeSubagent(
 			return {
 				content: [{ type: "text", text: `Invalid parameters. Available agents: ${available}` }],
 				details: makeDetails("single")([]),
+				isError: true,
 			};
 
 }

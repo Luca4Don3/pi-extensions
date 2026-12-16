@@ -51,31 +51,46 @@ function normalizeEntry(entry: unknown): ContextItem | undefined {
 	return text ? { role, text } : undefined;
 }
 
+function sliceTailSafe(text: string, maxChars: number): string {
+	if (maxChars <= 0) return "";
+	if (text.length <= maxChars) return text;
+	let start = text.length - maxChars;
+	// 避免切在 UTF-16 代理对中间（低代理项 0xDC00..0xDFFF）。
+	const code = text.charCodeAt(start);
+	if (code >= 0xdc00 && code <= 0xdfff && start + 1 < text.length) start++;
+	return text.slice(start);
+}
+
 function trimToBudget(
 	items: readonly ContextItem[],
 	maxChars: number,
 ): { text: string; dropped: number; truncated: boolean } {
-	const blocks = items.map((item) => {
+	const entries = items.map((item) => {
 		const label = item.role === "user" ? "user" : item.role === "assistant" ? "assistant" : item.role;
-		return `### ${label}\n${item.text}`;
+		const header = `### ${label}\n`;
+		return { header, text: item.text, block: `${header}${item.text}` };
 	});
 	const kept: string[] = [];
 	let used = 0;
 	let truncated = false;
-	for (let index = blocks.length - 1; index >= 0; index--) {
+	for (let index = entries.length - 1; index >= 0; index--) {
 		const remaining = maxChars - used;
 		if (remaining <= 0) break;
-		const block = blocks[index];
-		if (block.length > remaining) {
-			kept.unshift(block.slice(block.length - remaining));
+		const entry = entries[index];
+		if (entry.block.length > remaining) {
+			if (remaining > entry.header.length) {
+				kept.unshift(`${entry.header}${sliceTailSafe(entry.text, remaining - entry.header.length)}`);
+			} else {
+				kept.unshift(sliceTailSafe(entry.block, remaining));
+			}
 			used = maxChars;
 			truncated = true;
 			break;
 		}
-		kept.unshift(block);
-		used += block.length + 2;
+		kept.unshift(entry.block);
+		used += entry.block.length + 2;
 	}
-	return { text: kept.join("\n\n"), dropped: blocks.length - kept.length, truncated };
+	return { text: kept.join("\n\n"), dropped: entries.length - kept.length, truncated };
 }
 
 /**
@@ -93,6 +108,7 @@ export function buildParentContext(
 
 	let selected = items;
 	if (turns !== "all") {
+		if (typeof turns !== "number" || !Number.isFinite(turns) || turns <= 0) return undefined;
 		const limit = Math.max(1, Math.min(MAX_FORK_TURNS, Math.floor(turns)));
 		let seen = 0;
 		let start = 0;
@@ -108,7 +124,8 @@ export function buildParentContext(
 		selected = items.slice(start);
 	}
 
-	const budget = Math.max(256, Math.floor(maxChars));
+	const effectiveMaxChars = Number.isFinite(maxChars) ? maxChars : DEFAULT_FORK_CONTEXT_MAX_CHARS;
+	const budget = Math.max(256, Math.floor(effectiveMaxChars));
 	const { text, dropped, truncated } = trimToBudget(selected, budget);
 	if (!text) return undefined;
 	const prefix = [

@@ -60,10 +60,41 @@ export function shouldPersistOutput(output: string, threshold = ARTIFACT_THRESHO
 	return Buffer.byteLength(output, "utf8") >= threshold;
 }
 
+/** 按 UTF-8 字节上限截断，避免劈开多字节字符或超出字节上限。 */
+function sliceUtf8Bytes(text: string, maxBytes: number): string {
+	if (maxBytes <= 0) return "";
+	const buf = Buffer.from(text, "utf8");
+	if (buf.length <= maxBytes) return text;
+	let end = maxBytes;
+	// 退过末尾的 UTF-8 continuation bytes (10xxxxxx)。
+	while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
+	// 若退到的首字节需要更多字节才完整，也一并退掉。
+	if (end > 0) {
+		const lead = buf[end];
+		let expected = 1;
+		if ((lead & 0xe0) === 0xc0) expected = 2;
+		else if ((lead & 0xf0) === 0xe0) expected = 3;
+		else if ((lead & 0xf8) === 0xf0) expected = 4;
+		if (end + expected > maxBytes) {
+			// lead 在截断边界之前但完整字符会越界，丢弃该不完整字符。
+		} else {
+			end = maxBytes;
+		}
+	}
+	return buf.subarray(0, end).toString("utf8");
+}
+
+const MAX_ARTIFACT_TASK_CHARS = 1000;
+
 /** 生成带元数据头的结果文件内容；超出上限时截断并标记。 */
 export function formatArtifact(
 	input: ArtifactInput & { createdAt?: Date },
 ): { content: string; truncated: boolean } {
+	const cleanTask = input.task.replace(/\s+/g, " ").trim();
+	const taskLine =
+		cleanTask.length > MAX_ARTIFACT_TASK_CHARS
+			? `${cleanTask.slice(0, MAX_ARTIFACT_TASK_CHARS)}...`
+			: cleanTask;
 	const header = [
 		"# Subagent output",
 		"",
@@ -71,7 +102,7 @@ export function formatArtifact(
 		`- model: ${input.model ?? "(inherited)"}`,
 		`- status: ${input.status ?? "ok"}`,
 		input.usage ? `- usage: ${formatUsageStats(input.usage)}` : undefined,
-		`- task: ${input.task.replace(/\s+/g, " ").trim()}`,
+		`- task: ${taskLine}`,
 		`- generated: ${(input.createdAt ?? new Date()).toISOString()}`,
 		"",
 		"---",
@@ -84,7 +115,7 @@ export function formatArtifact(
 	let truncated = false;
 	if (Buffer.byteLength(body, "utf8") > limit) {
 		truncated = true;
-		body = Buffer.from(body, "utf8").subarray(0, limit).toString("utf8");
+		body = sliceUtf8Bytes(body, limit);
 	}
 	return { content: header + body, truncated };
 }
@@ -145,7 +176,30 @@ export async function appendAudit(
 		try {
 			const stat = await fs.promises.stat(file);
 			if (stat.size >= maxBytes) {
-				await fs.promises.rename(file, path.join(dir, "runs.1.jsonl"));
+				const rotateLock = path.join(dir, "runs.rotate.lock");
+				let locked = false;
+				try {
+					await fs.promises.writeFile(rotateLock, String(process.pid), { flag: "wx", mode: 0o600 });
+					locked = true;
+				} catch {
+					// 其他进程正在轮转；若锁文件陈旧超过 30 秒则清理。
+					try {
+						const lockStat = await fs.promises.stat(rotateLock);
+						if (Date.now() - lockStat.mtimeMs > 30_000) await fs.promises.unlink(rotateLock);
+					} catch {
+						// 忽略。
+					}
+				}
+				if (locked) {
+					try {
+						const fresh = await fs.promises.stat(file);
+						if (fresh.size >= maxBytes) {
+							await fs.promises.rename(file, path.join(dir, "runs.1.jsonl"));
+						}
+					} finally {
+						await fs.promises.unlink(rotateLock).catch(() => {});
+					}
+				}
 			}
 		} catch {
 			// 文件不存在时直接追加。

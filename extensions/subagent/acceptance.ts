@@ -51,21 +51,34 @@ export async function runAcceptance(input: {
 	exec: AcceptanceExec;
 }): Promise<AcceptanceResult> {
 	const invocation = shellInvocation(input.command);
-	const result = await input.exec(invocation.command, invocation.args, {
-		cwd: input.cwd,
-		timeout: input.timeoutMs,
-		signal: input.signal,
-		maxBuffer: 512 * 1024,
-	});
+	let result: AcceptanceExecResult;
+	try {
+		result = await input.exec(invocation.command, invocation.args, {
+			cwd: input.cwd,
+			timeout: input.timeoutMs,
+			signal: input.signal,
+			maxBuffer: 512 * 1024,
+		});
+	} catch (error) {
+		if (input.signal?.aborted) throw error;
+		return {
+			command: input.command,
+			passed: false,
+			exitCode: 1,
+			timedOut: false,
+			output: tail(error instanceof Error ? error.message : String(error), MAX_ACCEPTANCE_OUTPUT_CHARS),
+		};
+	}
 	const output = tail(
 		[result.stdout, result.stderr].filter(Boolean).join("\n").trim(),
 		MAX_ACCEPTANCE_OUTPUT_CHARS,
 	);
+	const timedOut = result.killed && !input.signal?.aborted;
 	return {
 		command: input.command,
-		passed: result.code === 0 && !result.killed,
+		passed: result.code === 0 && !result.killed && !input.signal?.aborted,
 		exitCode: result.code,
-		timedOut: result.killed,
+		timedOut,
 		output,
 	};
 }

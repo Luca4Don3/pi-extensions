@@ -108,7 +108,12 @@ function readInputClassifier(value: unknown): InputClassifierConfig | undefined 
 	const model = typeof raw.model === "string" ? raw.model.trim() : "";
 	const question = typeof raw.question === "string" ? raw.question.trim() : "";
 	if (!model || !question || !model.includes("/")) return undefined;
-	const thresholdRaw = Number(raw.threshold);
+	const thresholdRaw =
+		typeof raw.threshold === "number"
+			? raw.threshold
+			: typeof raw.threshold === "string" && raw.threshold.trim() !== ""
+				? Number(raw.threshold)
+				: Number.NaN;
 	const threshold =
 		Number.isFinite(thresholdRaw) && thresholdRaw >= 0 && thresholdRaw <= 1 ? thresholdRaw : 0.5;
 	return {
@@ -174,15 +179,24 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 			continue;
 		}
 
-		const { frontmatter, body } = parseFrontmatter<Record<string, string>>(content);
-		const raw = frontmatter as unknown as Record<string, unknown>;
-
-		if (!frontmatter.name || !frontmatter.description) {
+		let parsedFrontmatter: ReturnType<typeof parseFrontmatter<Record<string, string>>>;
+		try {
+			parsedFrontmatter = parseFrontmatter<Record<string, string>>(content);
+		} catch {
 			continue;
 		}
+		const { frontmatter, body } = parsedFrontmatter;
+		const raw = frontmatter as unknown as Record<string, unknown>;
 
-		// tools 三种语义：未声明/inherit = 继承宿主全部；none = 不加载工具；
-		// 其余为逗号分隔的白名单。空列表也可能来自 `tools:`，按 inherit 处理。
+		const name = typeof raw.name === "string" ? raw.name.trim() : "";
+		const description = typeof raw.description === "string" ? raw.description.trim() : "";
+		if (!name || !description) {
+			continue;
+		}
+		const model = typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : undefined;
+
+		// tools 三种语义：未声明/inherit = 继承宿主全部；none/[] = 不加载工具；
+		// 其余为逗号分隔或 YAML 数组白名单。
 		const toolsRaw = raw.tools;
 		let tools: string[] | undefined;
 		if (typeof toolsRaw === "string") {
@@ -197,7 +211,14 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 				tools = parsed.length > 0 ? parsed : undefined;
 			}
 		} else if (Array.isArray(toolsRaw)) {
-			tools = readStringList(toolsRaw);
+			const parsed = readStringList(toolsRaw);
+			if (!parsed || (parsed.length === 1 && parsed[0].toLowerCase() === "none")) {
+				tools = [];
+			} else if (parsed.length === 1 && parsed[0].toLowerCase() === "inherit") {
+				tools = undefined;
+			} else {
+				tools = parsed;
+			}
 		}
 
 		const maxOutputChars = Number(frontmatter.maxOutputChars);
@@ -266,11 +287,11 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 		const inputClassifier = readInputClassifier(raw.inputClassifier ?? raw.input_classifier);
 
 		agents.push({
-			name: frontmatter.name,
-			description: frontmatter.description,
+			name,
+			description,
 			// 保留空数组：它表示 none，而不是未声明。
 			tools,
-			model: frontmatter.model,
+			model,
 			maxOutputChars: Number.isFinite(maxOutputChars) && maxOutputChars > 0 ? maxOutputChars : undefined,
 			maxPreviousChars: Number.isFinite(maxPreviousChars) && maxPreviousChars > 0 ? maxPreviousChars : undefined,
 			allowedSubagents:

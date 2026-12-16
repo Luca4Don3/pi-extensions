@@ -102,8 +102,23 @@ export function backgroundJobRoot(env: NodeJS.ProcessEnv = process.env): string 
 	return configured || path.join(os.tmpdir(), "pi-subagent-jobs");
 }
 
+function safeJobId(id: string): string {
+	const safe = id
+		.replace(/[^\w.-]+/g, "_")
+		.replace(/\.{2,}/g, "_")
+		.replace(/^[._]+|[._]+$/g, "")
+		.slice(0, 120);
+	return safe || "unknown";
+}
+
 function jobFile(id: string, root = backgroundJobRoot()): string {
-	return path.join(root, `${id}.json`);
+	const resolvedRoot = path.resolve(root);
+	const target = path.resolve(resolvedRoot, `${safeJobId(id)}.json`);
+	const rel = path.relative(resolvedRoot, target);
+	if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+		return path.join(resolvedRoot, "unknown.json");
+	}
+	return target;
 }
 
 export function backgroundJobMaxAgeMs(env: NodeJS.ProcessEnv = process.env): number {
@@ -172,10 +187,13 @@ function persist(job: BackgroundJob): void {
 	try {
 		const root = backgroundJobRoot();
 		fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-		fs.writeFileSync(jobFile(job.id, root), JSON.stringify(toStored(job)), {
+		const target = jobFile(job.id, root);
+		const tmp = path.join(root, `.tmp-${randomUUID()}`);
+		fs.writeFileSync(tmp, JSON.stringify(toStored(job)), {
 			encoding: "utf8",
 			mode: 0o600,
 		});
+		fs.renameSync(tmp, target);
 	} catch {
 		// 持久化是续聊增强，失败不应影响当前任务。
 	}
@@ -230,9 +248,34 @@ function fromStored(stored: StoredJob, keepRunning = false): BackgroundJob | und
 	};
 }
 
-function ensureLoaded(): void {
-	if (loaded) return;
-	loaded = true;
+function syncJobFromFile(filePath: string, maxAgeMs: number, pruneExpired: boolean): void {
+	try {
+		const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as StoredJob;
+		if (!parsed || typeof parsed.id !== "string") return;
+		const existing = jobs.get(parsed.id);
+		// 本进程持有的内存 job 带有活的 controller/promise，不从磁盘覆盖。
+		if (existing && existing.ownerPid === process.pid) return;
+		if (pruneExpired && parsed.status !== "running") {
+			const age = Date.now() - (parsed.finishedAt ?? parsed.startedAt ?? 0);
+			if (age > maxAgeMs) {
+				const stale = fromStored(parsed);
+				if (stale) removeJobArtifacts(stale);
+				return;
+			}
+		}
+		const ownerAlive = parsed.status === "running" && isProcessAlive(parsed.ownerPid);
+		const job = fromStored(parsed, ownerAlive);
+		if (!job) return;
+		jobs.set(job.id, job);
+		// owner 仍存活说明是跨进程 mailbox 读取，不是本进程重启；只有 owner
+		// 已退出才标记 interrupted，并保留 session 供续聊。
+		if (parsed.status === "running" && !ownerAlive) persist(job);
+	} catch {
+		// 忽略损坏或并发写入中的 job 文件。
+	}
+}
+
+function scanDiskJobs(pruneExpired: boolean): void {
 	const root = backgroundJobRoot();
 	let entries: fs.Dirent[];
 	try {
@@ -241,38 +284,26 @@ function ensureLoaded(): void {
 		return;
 	}
 	const maxAgeMs = backgroundJobMaxAgeMs();
-	// 新 job 先加载，续聊共享的 sessionDir 不会被旧 job 的过期清理误删。
-	entries.sort((a, b) => {
-		try {
-			return fs.statSync(path.join(root, b.name)).mtimeMs - fs.statSync(path.join(root, a.name)).mtimeMs;
-		} catch {
-			return 0;
-		}
-	});
+	if (pruneExpired) {
+		// 新 job 先加载，续聊共享的 sessionDir 不会被旧 job 的过期清理误删。
+		entries.sort((a, b) => {
+			try {
+				return fs.statSync(path.join(root, b.name)).mtimeMs - fs.statSync(path.join(root, a.name)).mtimeMs;
+			} catch {
+				return 0;
+			}
+		});
+	}
 	for (const entry of entries) {
 		if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
-		try {
-			const parsed = JSON.parse(fs.readFileSync(path.join(root, entry.name), "utf8")) as StoredJob;
-			// 已完成/失败的 job 按保留期清理；running 记录留给 interrupted 恢复。
-			if (parsed.status !== "running") {
-				const age = Date.now() - (parsed.finishedAt ?? parsed.startedAt ?? 0);
-				if (age > maxAgeMs) {
-					const stale = fromStored(parsed);
-					if (stale) removeJobArtifacts(stale);
-					continue;
-				}
-			}
-			const ownerAlive = parsed.status === "running" && isProcessAlive(parsed.ownerPid);
-			const job = fromStored(parsed, ownerAlive);
-			if (!job || jobs.has(job.id)) continue;
-			jobs.set(job.id, job);
-			// owner 仍存活说明是跨进程 mailbox 读取，不是本进程重启；只有 owner
-			// 已退出才标记 interrupted，并保留 session 供续聊。
-			if (parsed.status === "running" && !ownerAlive) persist(job);
-		} catch {
-			// 忽略损坏的 job 文件。
-		}
+		syncJobFromFile(path.join(root, entry.name), maxAgeMs, pruneExpired);
 	}
+}
+
+function ensureLoaded(): void {
+	if (loaded) return;
+	loaded = true;
+	scanDiskJobs(true);
 }
 
 function pruneJobs(): void {
@@ -294,6 +325,7 @@ export interface NewBackgroundJobOptions {
 	parentJobId?: string;
 	resumedFromJobId?: string;
 	live?: boolean;
+	followUps?: string[];
 }
 
 export function createBackgroundJob(
@@ -330,7 +362,7 @@ export function createBackgroundJob(
 		status: "running",
 		ownerPid: process.pid,
 		controller: new AbortController(),
-		followUps: [],
+		followUps: options.followUps ? [...options.followUps] : [],
 		mailbox: [],
 	};
 	jobs.set(id, job);
@@ -340,16 +372,22 @@ export function createBackgroundJob(
 
 export function getBackgroundJob(id: string): BackgroundJob | undefined {
 	ensureLoaded();
+	const existing = jobs.get(id);
+	if (!existing || existing.ownerPid !== process.pid) {
+		syncJobFromFile(jobFile(id), backgroundJobMaxAgeMs(), false);
+	}
 	return jobs.get(id);
 }
 
 export function listBackgroundJobs(): BackgroundJob[] {
 	ensureLoaded();
+	scanDiskJobs(false);
 	return [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt);
 }
 
 export function isBackgroundSessionRunning(sessionId: string): boolean {
 	ensureLoaded();
+	scanDiskJobs(false);
 	return [...jobs.values()].some((job) => job.sessionId === sessionId && job.status === "running");
 }
 
@@ -391,6 +429,11 @@ export function markBackgroundRunning(job: BackgroundJob): void {
 	persist(job);
 }
 
+export function markBackgroundCancelled(job: BackgroundJob): void {
+	if (job.status !== "running") return;
+	finishPersisted(job, "cancelled");
+}
+
 export function failBackgroundJob(job: BackgroundJob, error: unknown): void {
 	job.error = error instanceof Error ? error.message : String(error);
 	finishPersisted(job, job.controller.signal.aborted ? "cancelled" : "failed");
@@ -420,6 +463,13 @@ export function takeQueuedTask(job: BackgroundJob): string | undefined {
 	const task = job.followUps.shift();
 	if (task !== undefined) persist(job);
 	return task;
+}
+
+export function drainQueuedTasks(job: BackgroundJob): string[] {
+	if (job.followUps.length === 0) return [];
+	const rest = job.followUps.splice(0);
+	persist(job);
+	return rest;
 }
 
 export function cancelBackgroundJob(id: string): boolean {
