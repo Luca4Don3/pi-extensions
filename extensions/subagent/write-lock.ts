@@ -69,7 +69,7 @@ function processAlive(pid: number): boolean {
 
 const REAP_STALE_MS = 30_000;
 
-function isStaleLockInfo(info: LockInfo): boolean {
+function isStaleLockInfo(info: LockFileInfo): boolean {
 	// 本机进程只要仍存活就不抢锁，即使持锁超过 30 分钟（长任务合法）。
 	// 仅本机进程不存在，或跨主机超过 30 分钟时才清理。
 	return info.host === os.hostname()

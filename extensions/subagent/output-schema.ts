@@ -52,7 +52,7 @@ function typeMatches(value: unknown, type: JsonSchema["type"]): boolean {
 
 /** 校验并返回错误列表；空数组表示通过。 */
 export function validateAgainstSchema(value: unknown, schema: JsonSchema, at = "$"): string[] {
-	if (!isObject(schema)) return [`${at}: 非法 schema`];
+	if (!isObject(schema as unknown)) return [`${at}: 非法 schema`];
 	const errors: string[] = [];
 	if (!typeMatches(value, schema.type)) {
 		const expected = Array.isArray(schema.type) ? schema.type.join(" | ") : String(schema.type);
@@ -63,12 +63,12 @@ export function validateAgainstSchema(value: unknown, schema: JsonSchema, at = "
 		errors.push(`${at}: 不在 enum 中`);
 	}
 	if (typeof value === "string") {
-		if (schema.minLength !== undefined && value.length < schema.minLength) errors.push(`${at}: 长度小于 ${schema.minLength}`);
-		if (schema.maxLength !== undefined && value.length > schema.maxLength) errors.push(`${at}: 长度大于 ${schema.maxLength}`);
+		if (typeof schema.minLength === "number" && value.length < schema.minLength) errors.push(`${at}: 长度小于 ${schema.minLength}`);
+		if (typeof schema.maxLength === "number" && value.length > schema.maxLength) errors.push(`${at}: 长度大于 ${schema.maxLength}`);
 	}
 	if (typeof value === "number") {
-		if (schema.minimum !== undefined && value < schema.minimum) errors.push(`${at}: 小于 ${schema.minimum}`);
-		if (schema.maximum !== undefined && value > schema.maximum) errors.push(`${at}: 大于 ${schema.maximum}`);
+		if (typeof schema.minimum === "number" && value < schema.minimum) errors.push(`${at}: 小于 ${schema.minimum}`);
+		if (typeof schema.maximum === "number" && value > schema.maximum) errors.push(`${at}: 大于 ${schema.maximum}`);
 	}
 	if (Array.isArray(value) && isObject(schema.items)) {
 		value.forEach((item, index) => errors.push(...validateAgainstSchema(item, schema.items!, `${at}[${index}]`)));
@@ -84,7 +84,7 @@ export function validateAgainstSchema(value: unknown, schema: JsonSchema, at = "
 		if (isObject(schema.properties)) {
 			for (const [key, child] of Object.entries(schema.properties)) {
 				if (Object.hasOwn(value, key) && isObject(child)) {
-					errors.push(...validateAgainstSchema(value[key], child, `${at}.${key}`));
+					errors.push(...validateAgainstSchema(value[key], child as JsonSchema, `${at}.${key}`));
 				}
 			}
 		}
