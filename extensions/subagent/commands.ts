@@ -40,7 +40,7 @@ export function registerDoctorCommand(pi: ExtensionAPI): void {
 				.sort((a, b) => b.agents.length - a.agents.length || a.tag.localeCompare(b.tag));
 			const untaggedAgents = discovery.agents.filter((agent) => !agent.tags?.length).map((agent) => agent.name);
 			const magpieEnabled = magpieRoutingEnabled();
-			const upstream = detectUpstreamPiSubagents(ctx.cwd);
+			const upstream = detectUpstreamPiSubagents(undefined, ctx.cwd);
 			const magpieSettings = magpieEnabled ? readMagpieSubagentSettings() : undefined;
 			const registryModels = ctx.modelRegistry?.getAll?.() ?? [];
 			const candidates = registryModels.map((model) => ({ provider: model.provider, id: model.id }));

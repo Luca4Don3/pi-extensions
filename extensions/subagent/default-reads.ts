@@ -11,6 +11,11 @@ export interface PreloadedFiles {
 	truncated: boolean;
 }
 
+function isWithinRoot(root: string, target: string): boolean {
+	const rel = path.relative(root, target);
+	return !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
 /**
  * 读取 agent 声明的预读文件。只允许 cwd 内的相对路径或 cwd 下绝对路径，
  * 单个文件与总量都有上限，避免把系统提示撑爆。
@@ -23,35 +28,35 @@ export async function readDefaultReads(
 	const maxFileBytes = limits.maxFileBytes ?? DEFAULT_READ_MAX_BYTES;
 	const maxTotalBytes = limits.maxTotalBytes ?? DEFAULT_READ_TOTAL_BYTES;
 	const root = path.resolve(cwd);
+	const normalizedFiles = files.map((raw) => raw.trim()).filter(Boolean);
 	const loaded: string[] = [];
 	const missing: string[] = [];
 	const sections: string[] = [];
 	let remaining = maxTotalBytes;
 	let truncated = false;
 
-	for (const raw of files) {
-		const file = raw.trim();
-		if (!file) continue;
+	for (let index = 0; index < normalizedFiles.length; index++) {
+		const file = normalizedFiles[index];
 		const resolved = path.resolve(root, file);
-		if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) {
+		if (!isWithinRoot(root, resolved)) {
 			missing.push(file);
 			continue;
 		}
 		try {
-			const stat = await fs.promises.stat(resolved);
+			// 防止 cwd 内 symlink 指向外部；必须通过 realpath 校验并打开真实路径。
+			const realRoot = await fs.promises.realpath(root);
+			const realFile = await fs.promises.realpath(resolved);
+			if (!isWithinRoot(realRoot, realFile)) {
+				missing.push(file);
+				continue;
+			}
+			const stat = await fs.promises.stat(realFile);
 			if (!stat.isFile()) {
 				missing.push(file);
 				continue;
 			}
-			// 防止 cwd 内 symlink 指向外部。
-			const realRoot = await fs.promises.realpath(root).catch(() => root);
-			const realFile = await fs.promises.realpath(resolved).catch(() => resolved);
-			if (realFile !== realRoot && !realFile.startsWith(`${realRoot}${path.sep}`)) {
-				missing.push(file);
-				continue;
-			}
 			const limit = Math.max(0, Math.min(maxFileBytes, remaining));
-			const handle = await fs.promises.open(resolved, "r");
+			const handle = await fs.promises.open(realFile, "r");
 			let body: string;
 			try {
 				const buffer = Buffer.alloc(limit);
@@ -65,7 +70,7 @@ export async function readDefaultReads(
 			loaded.push(file);
 			sections.push(`### ${file}\n\n\`\`\`\n${body.trimEnd()}\n\`\`\``);
 			if (remaining <= 0) {
-				truncated = true;
+				if (index < normalizedFiles.length - 1) truncated = true;
 				break;
 			}
 		} catch {

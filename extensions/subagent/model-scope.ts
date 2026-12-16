@@ -17,16 +17,19 @@ export function resolveModelScope(
 	const raw = env[MODEL_SCOPE_ENV]?.trim();
 	if (!raw) return undefined;
 	const patterns: string[] = [];
+	let hasEntries = false;
 	for (const entry of raw.split(",")) {
 		const pattern = entry.trim();
 		if (!pattern) continue;
+		hasEntries = true;
 		if (pattern.toLowerCase() === "inherit") {
 			if (parentModel) patterns.push(parentModel);
 			continue;
 		}
 		patterns.push(pattern);
 	}
-	return patterns.length > 0 ? patterns : undefined;
+	// 全逗号/空白视为未配置（不限制）；若显式声明了 inherit 但无父模型则 fail-closed 返回空列表。
+	return hasEntries ? patterns : undefined;
 }
 
 /** 去掉 `:thinking` 后缀，只比较 `provider/id`。 */
@@ -37,7 +40,7 @@ export function stripThinkingSuffix(model: string): string {
 
 /** 单个 glob 模式匹配；只把 `*` 当作通配符，大小写不敏感。 */
 export function matchesModelPattern(model: string, pattern: string): boolean {
-	const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+	const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
 	return new RegExp(`^${escaped}$`, "i").test(model);
 }
 

@@ -16,15 +16,14 @@ export function resolveSharedConcurrency(env: NodeJS.ProcessEnv = process.env): 
 
 export const sharedLimiter = createSharedLimiter(resolveSharedConcurrency());
 
-// 按 agent 的 maxConcurrency 限制同一角色的并发；未设置时只受共享池限制。
+// 按 agent 名限制同一角色的并发；未设置时只受共享池限制。
 const agentLimiters = new Map<string, ReturnType<typeof createSharedLimiter>>();
 export function getAgentLimiter(name: string, limit: number): ReturnType<typeof createSharedLimiter> {
 	pruneIdleLimiters(agentLimiters);
-	const key = `${name}:${limit}`;
-	let limiter = agentLimiters.get(key);
+	let limiter = agentLimiters.get(name);
 	if (!limiter) {
 		limiter = createSharedLimiter(limit);
-		agentLimiters.set(key, limiter);
+		agentLimiters.set(name, limiter);
 	}
 	return limiter;
 }

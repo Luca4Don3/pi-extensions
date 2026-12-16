@@ -32,14 +32,17 @@ export function lintAgents(
 					});
 				}
 			}
-			if (!agent.tools?.includes("subagent")) {
+			const lacksSubagentTool =
+				(agent.tools !== undefined && !agent.tools.includes("subagent")) ||
+				agent.disallowedTools?.includes("subagent");
+			if (lacksSubagentTool) {
 				issues.push({
 					agent: agent.name,
 					message: "声明了 allowed_subagents，但 tools 不含 subagent，白名单不会生效。",
 				});
 			}
 		}
-		if (toolNames && agent.tools) {
+		if (toolNames && toolNames.size > 0 && agent.tools) {
 			for (const tool of agent.tools) {
 				if (!toolNames.has(tool) && !BACKGROUND_ONLY_TOOLS.has(tool)) {
 					issues.push({ agent: agent.name, message: `tools 包含未知工具：${tool}` });

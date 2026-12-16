@@ -1,9 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+type PrimitiveSchemaType = "object" | "array" | "string" | "number" | "integer" | "boolean" | "null";
+
 /** 支持的最小 JSON Schema 子集；未知关键字忽略。 */
 export interface JsonSchema {
-	type?: "object" | "array" | "string" | "number" | "integer" | "boolean" | "null";
+	type?: PrimitiveSchemaType | PrimitiveSchemaType[];
 	required?: string[];
 	properties?: Record<string, JsonSchema>;
 	items?: JsonSchema;
@@ -19,10 +21,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function typeMatches(value: unknown, type: JsonSchema["type"]): boolean {
+function singleTypeMatches(value: unknown, type: string): boolean {
 	switch (type) {
-		case undefined:
-			return true;
 		case "object":
 			return isObject(value);
 		case "array":
@@ -38,18 +38,28 @@ function typeMatches(value: unknown, type: JsonSchema["type"]): boolean {
 		case "null":
 			return value === null;
 		default:
-			return true;
+			return false;
 	}
+}
+
+function typeMatches(value: unknown, type: JsonSchema["type"]): boolean {
+	if (type === undefined) return true;
+	if (Array.isArray(type)) {
+		return type.some((entry) => typeof entry === "string" && singleTypeMatches(value, entry));
+	}
+	return typeof type === "string" ? singleTypeMatches(value, type) : false;
 }
 
 /** 校验并返回错误列表；空数组表示通过。 */
 export function validateAgainstSchema(value: unknown, schema: JsonSchema, at = "$"): string[] {
+	if (!isObject(schema)) return [`${at}: 非法 schema`];
 	const errors: string[] = [];
 	if (!typeMatches(value, schema.type)) {
-		errors.push(`${at}: 期望 ${schema.type}`);
+		const expected = Array.isArray(schema.type) ? schema.type.join(" | ") : String(schema.type);
+		errors.push(`${at}: 期望 ${expected}`);
 		return errors;
 	}
-	if (schema.enum && !schema.enum.some((item) => JSON.stringify(item) === JSON.stringify(value))) {
+	if (Array.isArray(schema.enum) && !schema.enum.some((item) => JSON.stringify(item) === JSON.stringify(value))) {
 		errors.push(`${at}: 不在 enum 中`);
 	}
 	if (typeof value === "string") {
@@ -60,24 +70,37 @@ export function validateAgainstSchema(value: unknown, schema: JsonSchema, at = "
 		if (schema.minimum !== undefined && value < schema.minimum) errors.push(`${at}: 小于 ${schema.minimum}`);
 		if (schema.maximum !== undefined && value > schema.maximum) errors.push(`${at}: 大于 ${schema.maximum}`);
 	}
-	if (Array.isArray(value) && schema.items) {
+	if (Array.isArray(value) && isObject(schema.items)) {
 		value.forEach((item, index) => errors.push(...validateAgainstSchema(item, schema.items!, `${at}[${index}]`)));
 	}
 	if (isObject(value)) {
-		for (const key of schema.required ?? []) {
-			if (!(key in value)) errors.push(`${at}: 缺少必填字段 ${key}`);
+		if (Array.isArray(schema.required)) {
+			for (const key of schema.required) {
+				if (typeof key === "string" && !Object.hasOwn(value, key)) {
+					errors.push(`${at}: 缺少必填字段 ${key}`);
+				}
+			}
 		}
-		for (const [key, child] of Object.entries(schema.properties ?? {})) {
-			if (key in value) errors.push(...validateAgainstSchema(value[key], child, `${at}.${key}`));
+		if (isObject(schema.properties)) {
+			for (const [key, child] of Object.entries(schema.properties)) {
+				if (Object.hasOwn(value, key) && isObject(child)) {
+					errors.push(...validateAgainstSchema(value[key], child, `${at}.${key}`));
+				}
+			}
 		}
 		if (schema.additionalProperties === false) {
-			const allowed = new Set(Object.keys(schema.properties ?? {}));
+			const allowed = new Set(isObject(schema.properties) ? Object.keys(schema.properties) : []);
 			for (const key of Object.keys(value)) {
 				if (!allowed.has(key)) errors.push(`${at}: 不允许的字段 ${key}`);
 			}
 		}
 	}
 	return errors;
+}
+
+function isWithinRoot(root: string, target: string): boolean {
+	const rel = path.relative(root, target);
+	return !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
 /** 读取 schema：以 `{` 开头视为内联 JSON，否则按 cwd 相对路径读取。 */
@@ -91,15 +114,15 @@ export async function loadOutputSchema(raw: string, cwd: string): Promise<JsonSc
 	}
 	const root = path.resolve(cwd);
 	const file = path.resolve(root, trimmed);
-	if (file !== root && !file.startsWith(`${root}${path.sep}`)) {
+	if (!isWithinRoot(root, file)) {
 		throw new Error("outputSchema 路径必须在工作目录内");
 	}
-	const realRoot = await fs.promises.realpath(root).catch(() => root);
-	const realFile = await fs.promises.realpath(file).catch(() => file);
-	if (realFile !== realRoot && !realFile.startsWith(`${realRoot}${path.sep}`)) {
+	const realRoot = await fs.promises.realpath(root);
+	const realFile = await fs.promises.realpath(file);
+	if (!isWithinRoot(realRoot, realFile)) {
 		throw new Error("outputSchema 路径必须在工作目录内");
 	}
-	const content = await fs.promises.readFile(file, "utf8");
+	const content = await fs.promises.readFile(realFile, "utf8");
 	const parsed = JSON.parse(content);
 	if (!isObject(parsed)) throw new Error("outputSchema 文件必须是 JSON 对象");
 	return parsed as JsonSchema;

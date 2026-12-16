@@ -87,18 +87,20 @@ export function summarizeAudit(
 		recentFailures: [],
 	};
 	for (const record of records) {
-		summary.costUsd += record.costUsd || 0;
-		summary.tokens += record.tokens || 0;
-		summary.byAgent[record.agent] = (summary.byAgent[record.agent] ?? 0) + 1;
-		const day = ((record as AuditRecord & { ts?: string }).ts ?? "unknown").slice(0, 10);
+		const cost = typeof record.costUsd === "number" && Number.isFinite(record.costUsd) ? record.costUsd : 0;
+		const tokens = typeof record.tokens === "number" && Number.isFinite(record.tokens) ? record.tokens : 0;
+		const agent = typeof record.agent === "string" && record.agent ? record.agent : "unknown";
+		summary.costUsd += cost;
+		summary.tokens += tokens;
+		summary.byAgent[agent] = (summary.byAgent[agent] ?? 0) + 1;
+		const rawTs = (record as AuditRecord & { ts?: unknown }).ts;
+		const day = (typeof rawTs === "string" ? rawTs : "unknown").slice(0, 10);
 		const daily = (summary.byDay[day] ??= { total: 0, failures: 0, costUsd: 0, tokens: 0 });
 		daily.total++;
-		daily.costUsd += record.costUsd || 0;
-		daily.tokens += record.tokens || 0;
+		daily.costUsd += cost;
+		daily.tokens += tokens;
 		if (record.exitCode !== 0 || record.failureKind) {
 			summary.failures++;
-			const day = ((record as AuditRecord & { ts?: string }).ts ?? "unknown").slice(0, 10);
-			const daily = (summary.byDay[day] ??= { total: 0, failures: 0, costUsd: 0, tokens: 0 });
 			daily.failures++;
 			const kind = record.failureKind || record.stopReason || `exit ${record.exitCode}`;
 			summary.byKind[kind] = (summary.byKind[kind] ?? 0) + 1;
@@ -142,9 +144,12 @@ export function formatAuditSummary(summary: AuditSummary): string {
 		lines.push(`- 失败分类: ${kinds}`);
 		lines.push("最近失败:");
 		for (const failure of summary.recentFailures) {
-			const ts = (failure as AuditRecord & { ts?: string }).ts ?? "?";
+			const rawTs = (failure as AuditRecord & { ts?: unknown }).ts;
+			const ts = typeof rawTs === "string" ? rawTs : "?";
+			const taskPreview = typeof failure.task === "string" ? failure.task.slice(0, 80) : "";
+			const agent = typeof failure.agent === "string" && failure.agent ? failure.agent : "unknown";
 			lines.push(
-				`- ${ts} ${failure.agent} (${failure.failureKind || failure.stopReason || "error"}): ${failure.task.slice(0, 80)}`,
+				`- ${ts} ${agent} (${failure.failureKind || failure.stopReason || "error"}): ${taskPreview}`,
 			);
 		}
 	}

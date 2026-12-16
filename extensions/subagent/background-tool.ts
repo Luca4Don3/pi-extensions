@@ -110,24 +110,29 @@ function requireJob(id: string | undefined): BackgroundJob | string {
 	return job ?? `未找到后台任务：${id}`;
 }
 
-async function waitForJob(job: BackgroundJob, timeoutMs: number): Promise<void> {
-	if (job.status !== "running" || !job.promise) return;
+async function waitForJob(job: BackgroundJob, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+	if (job.status !== "running" || !job.promise || signal?.aborted) return;
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let onAbort: (() => void) | undefined;
 	try {
 		await Promise.race([
 			job.promise,
 			new Promise<void>((resolve) => {
+				onAbort = () => resolve();
+				signal?.addEventListener("abort", onAbort, { once: true });
 				timer = setTimeout(resolve, Math.max(100, Math.floor(timeoutMs)));
 			}),
 		]);
 	} finally {
 		if (timer) clearTimeout(timer);
+		if (onAbort) signal?.removeEventListener("abort", onAbort);
 	}
 }
 
 /** 执行 `subagent-jobs` 的四种动作。 */
 export async function executeBackgroundJobs(
 	params: BackgroundJobsParamsType,
+	signal?: AbortSignal,
 ): Promise<{ text: string; isError: boolean }> {
 	if (params.action === "list") {
 		const jobs = listBackgroundJobs();
@@ -179,7 +184,9 @@ export async function executeBackgroundJobs(
 			timeoutMs: params.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS,
 			from: params.fromJobId,
 			afterTs: params.afterTs ?? Date.now(),
+			signal,
 		});
+		if (signal?.aborted) return { text: `已取消等待 ${job.id} 的 mailbox 消息。`, isError: true };
 		return message
 			? { text: `收到 ${message.from} 的消息：${message.text}`, isError: false }
 			: { text: `等待 ${job.id} 的 mailbox 消息超时。`, isError: true };
@@ -198,8 +205,8 @@ export async function executeBackgroundJobs(
 		return { text: formatJob(job, true), isError: job.status === "failed" };
 	}
 	if (params.action === "cancel" || params.action === "interrupt") {
-		if (job.live) await stopLiveSession(job.id);
 		const cancelled = cancelBackgroundJob(job.id);
+		if (job.live && cancelled) await stopLiveSession(job.id);
 		return {
 			text: cancelled
 				? `已请求取消 ${job.id}；用 status/wait 确认最终状态。`
@@ -270,7 +277,7 @@ export async function executeBackgroundJobs(
 		return { text: `${job.id} 当前不是运行中状态；请用 subagent taskId 续聊。`, isError: true };
 	}
 	const timeoutMs = params.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
-	await waitForJob(job, timeoutMs);
+	await waitForJob(job, timeoutMs, signal);
 	return {
 		text: formatJob(job, true),
 		isError: job.status === "failed",

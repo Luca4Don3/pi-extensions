@@ -73,17 +73,21 @@ export function formatToolCall(
 		return p.startsWith(home) ? `~${p.slice(home.length)}` : p;
 	};
 
+	const safeArgs = args && typeof args === "object" ? args : {};
+	const asString = (value: unknown, fallback: string) =>
+		typeof value === "string" && value.length > 0 ? value : fallback;
+
 	switch (toolName) {
 		case "bash": {
-			const command = (args.command as string) || "...";
+			const command = asString(safeArgs.command, "...");
 			const preview = command.length > 60 ? `${command.slice(0, 60)}...` : command;
 			return themeFg("muted", "$ ") + themeFg("toolOutput", preview);
 		}
 		case "read": {
-			const rawPath = (args.file_path || args.path || "...") as string;
+			const rawPath = asString(safeArgs.file_path ?? safeArgs.path, "...");
 			const filePath = shortenPath(rawPath);
-			const offset = args.offset as number | undefined;
-			const limit = args.limit as number | undefined;
+			const offset = typeof safeArgs.offset === "number" ? safeArgs.offset : undefined;
+			const limit = typeof safeArgs.limit === "number" ? safeArgs.limit : undefined;
 			let text = themeFg("accent", filePath);
 			if (offset !== undefined || limit !== undefined) {
 				const startLine = offset ?? 1;
@@ -93,30 +97,30 @@ export function formatToolCall(
 			return themeFg("muted", "read ") + text;
 		}
 		case "write": {
-			const rawPath = (args.file_path || args.path || "...") as string;
+			const rawPath = asString(safeArgs.file_path ?? safeArgs.path, "...");
 			const filePath = shortenPath(rawPath);
-			const content = (args.content || "") as string;
+			const content = typeof safeArgs.content === "string" ? safeArgs.content : "";
 			const lines = content.split("\n").length;
 			let text = themeFg("muted", "write ") + themeFg("accent", filePath);
 			if (lines > 1) text += themeFg("dim", ` (${lines} lines)`);
 			return text;
 		}
 		case "edit": {
-			const rawPath = (args.file_path || args.path || "...") as string;
+			const rawPath = asString(safeArgs.file_path ?? safeArgs.path, "...");
 			return themeFg("muted", "edit ") + themeFg("accent", shortenPath(rawPath));
 		}
 		case "ls": {
-			const rawPath = (args.path || ".") as string;
+			const rawPath = asString(safeArgs.path, ".");
 			return themeFg("muted", "ls ") + themeFg("accent", shortenPath(rawPath));
 		}
 		case "find": {
-			const pattern = (args.pattern || "*") as string;
-			const rawPath = (args.path || ".") as string;
+			const pattern = asString(safeArgs.pattern, "*");
+			const rawPath = asString(safeArgs.path, ".");
 			return themeFg("muted", "find ") + themeFg("accent", pattern) + themeFg("dim", ` in ${shortenPath(rawPath)}`);
 		}
 		case "grep": {
-			const pattern = (args.pattern || "") as string;
-			const rawPath = (args.path || ".") as string;
+			const pattern = typeof safeArgs.pattern === "string" ? safeArgs.pattern : "";
+			const rawPath = asString(safeArgs.path, ".");
 			return (
 				themeFg("muted", "grep ") +
 				themeFg("accent", `/${pattern}/`) +
@@ -124,7 +128,12 @@ export function formatToolCall(
 			);
 		}
 		default: {
-			const argsStr = JSON.stringify(args);
+			let argsStr = "";
+			try {
+				argsStr = JSON.stringify(args) ?? "";
+			} catch {
+				argsStr = "";
+			}
 			const preview = argsStr.length > 50 ? `${argsStr.slice(0, 50)}...` : argsStr;
 			return themeFg("accent", toolName) + themeFg("dim", ` ${preview}`);
 		}

@@ -49,7 +49,7 @@ export function readMagpieRemoteConfig(
 	env: NodeJS.ProcessEnv = process.env,
 	agentDir = getAgentDir(),
 ): MagpieRemoteConfig | undefined {
-	const envBase = normalizedBase(env.MAGPIE_BASE_URL ?? env.MAGPIE_GW_URL);
+	const envBase = normalizedBase(env.MAGPIE_BASE_URL) ?? normalizedBase(env.MAGPIE_GW_URL);
 	if (envBase) {
 		return {
 			baseUrl: envBase,
@@ -71,7 +71,7 @@ export function readMagpieRemoteConfig(
 	const auth = readJson(path.join(agentDir, "auth.json"));
 	const authEntry = auth?.magpie as Record<string, unknown> | undefined;
 	const authEnv = authEntry?.env as Record<string, unknown> | undefined;
-	const authBase = normalizedBase(authEnv?.MAGPIE_BASE_URL ?? authEnv?.MAGPIE_GW_URL);
+	const authBase = normalizedBase(authEnv?.MAGPIE_BASE_URL) ?? normalizedBase(authEnv?.MAGPIE_GW_URL);
 	if (authBase) {
 		return {
 			baseUrl: authBase,

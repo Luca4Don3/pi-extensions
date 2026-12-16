@@ -16,6 +16,8 @@ export interface WorktreeInfo {
 	path: string;
 	/** 主仓库根。 */
 	repo: string;
+	/** 创建工作树时的基线 commit，用于识别子代理自行提交的改动。 */
+	baseCommit?: string;
 	/** 有改动时提交到的分支。 */
 	branch?: string;
 	mergeCommand?: string;
@@ -87,8 +89,14 @@ export async function createWorktree(cwd: string, label = "", root = worktreeRoo
 	} catch (error) {
 		throw new Error(`worktree 创建失败：${(error as Error).message}`);
 	}
+	let baseCommit: string | undefined;
+	try {
+		baseCommit = await git(dir, ["rev-parse", "HEAD"]);
+	} catch {
+		// 空仓库或异常 HEAD 时回退为仅检查工作区脏状态。
+	}
 	await writeMetadata(dir, label);
-	return { path: dir, repo };
+	return { path: dir, repo, baseCommit };
 }
 
 async function removeWorktree(info: WorktreeInfo): Promise<void> {
@@ -115,27 +123,32 @@ async function removeWorktree(info: WorktreeInfo): Promise<void> {
  */
 export async function finalizeWorktree(info: WorktreeInfo, label: string): Promise<WorktreeInfo> {
 	let dirty: string;
+	let currentHead: string | undefined;
 	try {
 		dirty = await git(info.path, ["status", "--porcelain"]);
+		if (info.baseCommit) currentHead = await git(info.path, ["rev-parse", "HEAD"]);
 	} catch (error) {
 		throw new Error(`worktree 状态检查失败（保留 ${info.path}）：${(error as Error).message}`);
 	}
-	if (!dirty) {
+	const hasNewCommits = Boolean(info.baseCommit && currentHead && currentHead !== info.baseCommit);
+	if (!dirty && !hasNewCommits) {
 		await removeWorktree(info);
 		return info;
 	}
 	const branch = `pi-agent-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
 	try {
-		await git(info.path, ["add", "-A"]);
-		await git(info.path, [
-			"-c",
-			"user.name=pi-agent",
-			"-c",
-			"user.email=pi-agent@local",
-			"commit",
-			"-m",
-			`pi-agent: ${label}`,
-		]);
+		if (dirty) {
+			await git(info.path, ["add", "-A"]);
+			await git(info.path, [
+				"-c",
+				"user.name=pi-agent",
+				"-c",
+				"user.email=pi-agent@local",
+				"commit",
+				"-m",
+				`pi-agent: ${label}`,
+			]);
+		}
 		await git(info.path, ["branch", branch]);
 	} catch (error) {
 		// 保留工作树，避免提交失败时把改动一并删掉。

@@ -464,7 +464,16 @@ async function runSingleAgentUnqueued(
 								}
 							}
 						}
-						if (maxTurns && currentResult.usage.turns > maxTurns && !turnsExceeded) {
+						// 逐条上报，父会话统计与子进程实际产生的每条响应一一对应；中断或失败前
+						// 已返回的消息同样计入，避免成本漏报。
+						const usageRecord = buildUsageRecord(agentName, msg);
+						if (usageRecord) recordUsage?.(usageRecord);
+						if (
+							maxTurns &&
+							!turnsExceeded &&
+							(currentResult.usage.turns > maxTurns ||
+								(currentResult.usage.turns === maxTurns && msg.stopReason === "toolUse"))
+						) {
 							turnsExceeded = true;
 							currentResult.stopReason = "turns";
 							currentResult.failureKind = "turns";
@@ -472,10 +481,6 @@ async function runSingleAgentUnqueued(
 							outputAbort.abort();
 							return;
 						}
-						// 逐条上报，父会话统计与子进程实际产生的每条响应一一对应；中断或失败前
-						// 已返回的消息同样计入，避免成本漏报。
-						const usageRecord = buildUsageRecord(agentName, msg);
-						if (usageRecord) recordUsage?.(usageRecord);
 						if (!currentResult.model && msg.model) currentResult.model = msg.model;
 						// 超时后保留超时原因，避免被终止前的最后一条消息覆盖。
 						if (
@@ -660,17 +665,20 @@ async function runSingleAgentUnqueued(
 		return currentResult;
 	} catch (error) {
 		currentResult.exitCode = 1;
+		const isSpawnFailure = currentResult.failureKind === "spawn" && currentResult.spawnError !== undefined;
 		if (currentResult.stopReason !== "timeout") {
 			currentResult.stopReason = signal?.aborted ? "aborted" : "error";
 			const detail = error instanceof Error ? error.message : "";
 			currentResult.errorMessage = signal?.aborted
 				? "子任务已取消"
-				: detail.startsWith("worktree")
-					? detail
-					: "子任务执行异常，请检查启动配置与工作目录";
+				: isSpawnFailure
+					? detail || currentResult.spawnError
+					: detail.startsWith("worktree")
+						? detail
+						: "子任务执行异常，请检查启动配置与工作目录";
 		}
 		currentResult.failureKind ??= signal?.aborted ? "aborted" : "runtime";
-		currentResult.spawnError = undefined;
+		if (!isSpawnFailure) currentResult.spawnError = undefined;
 		try {
 			flushUpdate();
 		} catch {
