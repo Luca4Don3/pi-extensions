@@ -37,6 +37,7 @@ writeAgent("fork-context", "tools: read\nforkTurns: 1\n");
 writeAgent("git-status", "tools: read\ngitStatus: true\n");
 writeAgent("named-skills", "tools: read\nskills: [skills/foo, skills/bar]\n");
 writeAgent("named-skill-by-name", "tools: read\nskills: [pdf-tools]\n");
+writeAgent("missing-skill", "tools: read\nskills: [no-such-skill]\n");
 
 test("frontmatter 解析三种资源开关", () => {
 	const { agents } = agentsModule.discoverAgents(dir, "project");
@@ -247,4 +248,12 @@ test("skills 数组按名称解析项目技能目录", async () => {
 	} finally {
 		restore();
 	}
+});
+
+test("找不到技能时启动前拒绝并给出原因", async () => {
+	const r = await invoke("missing-skill");
+	assert.equal(r.isError, true);
+	const result = r.details.results[0];
+	assert.equal(result.failureKind, "runtime");
+	assert.match(result.errorMessage, /找不到技能：no-such-skill/);
 });

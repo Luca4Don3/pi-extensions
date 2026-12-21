@@ -150,6 +150,7 @@ async function runSingleAgentUnqueued(
 			exitCode: 1,
 			messages: [],
 			stderr: `找不到技能：${resolvedSkills.missing.join(", ")}。检查 .pi/skills、.agents/skills 或用户 skills 目录；也可以改用路径。`,
+			errorMessage: `找不到技能：${resolvedSkills.missing.join(", ")}`,
 			usage: createUsageStats(),
 			failureKind: "runtime",
 			step,

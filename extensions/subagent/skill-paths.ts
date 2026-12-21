@@ -17,6 +17,7 @@ import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 const SKILL_FILE = "SKILL.md";
 const MAX_SCAN_DEPTH = 4;
 const MAX_SCAN_ENTRIES = 2000;
+const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", "build", "coverage", ".cache", ".temp"]);
 
 export interface SkillResolution {
 	/** 解析后的绝对路径，按输入顺序去重。 */
@@ -53,15 +54,15 @@ function scanDirectory(
 		return undefined;
 	}
 	for (const entry of entries) {
+		if (budget.entries >= MAX_SCAN_ENTRIES) return undefined;
 		budget.entries++;
-		if (budget.entries >= MAX_SCAN_ENTRIES || !entry.isFile()) continue;
-		if (entry.name.toLowerCase() !== SKILL_FILE.toLowerCase()) continue;
+		if (!entry.isFile() || entry.name.toLowerCase() !== SKILL_FILE.toLowerCase()) continue;
 		const file = path.join(dir, entry.name);
 		if (path.basename(dir) === name || readSkillName(file) === name) return dir;
 	}
 	for (const entry of entries) {
-		if (!entry.isDirectory()) continue;
-		if (entry.name === "node_modules" || entry.name === ".git") continue;
+		if (budget.entries >= MAX_SCAN_ENTRIES) return undefined;
+		if (!entry.isDirectory() || IGNORED_DIRS.has(entry.name)) continue;
 		const found = scanDirectory(path.join(dir, entry.name), name, depth + 1, budget);
 		if (found) return found;
 	}
@@ -77,14 +78,24 @@ function findInDirectory(root: string, name: string): string | undefined {
 	return scanDirectory(root, name, 0, { entries: 0 });
 }
 
-/** 名称查找的根目录：项目优先，其次用户。 */
+/**
+ * 名称查找的根目录：项目优先，其次用户。
+ *
+ * 与 Pi 一致：`.pi/skills` 只看当前 cwd；`.agents/skills` 从 cwd 向上
+ * 直到仓库根（存在 `.git`）或文件系统根。
+ */
 export function skillRoots(cwd: string): string[] {
-	const roots = [
-		path.join(cwd, ".pi", "skills"),
-		path.join(cwd, ".agents", "skills"),
-		path.join(getAgentDir(), "skills"),
-		path.join(os.homedir(), ".agents", "skills"),
-	];
+	const resolvedCwd = path.resolve(cwd);
+	const roots = [path.join(resolvedCwd, ".pi", "skills")];
+	let dir = resolvedCwd;
+	while (true) {
+		roots.push(path.join(dir, ".agents", "skills"));
+		if (fs.existsSync(path.join(dir, ".git"))) break;
+		const parent = path.dirname(dir);
+		if (parent === dir) break;
+		dir = parent;
+	}
+	roots.push(path.join(getAgentDir(), "skills"), path.join(os.homedir(), ".agents", "skills"));
 	return [...new Set(roots.map((root) => path.resolve(root)))];
 }
 

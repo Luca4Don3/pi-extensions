@@ -31,6 +31,7 @@ pi 工具调用
 | `format.ts` | 输出压缩、格式化、artifact/worktree 提示 |
 | `env.ts` | 深度、白名单、信任环境变量 |
 | `pi-cli.ts` | Pi 入口识别、子进程命令与 live CLI 解析 |
+| `skill-paths.ts` | 技能名称/路径解析与 fail-closed 校验 |
 | `limiter.ts` | 共享池与 per-agent 并发池 |
 | `write-lock.ts` | 进程内 + 跨进程写锁 |
 | `worktree.ts` | opt-in git worktree 隔离 |

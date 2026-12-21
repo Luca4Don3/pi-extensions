@@ -31,6 +31,7 @@ pi-extensions/
 │   │   ├── format.ts             # 压缩与格式化
 │   │   ├── env.ts                # 深度/白名单/信任环境变量
 │   │   ├── pi-cli.ts             # Pi 入口识别与子进程命令解析
+│   │   ├── skill-paths.ts        # 技能名称/路径解析
 │   │   ├── limiter.ts            # 共享与 per-agent 并发池
 │   │   ├── write-lock.ts         # 跨进程写锁
 │   │   ├── worktree.ts           # opt-in worktree
