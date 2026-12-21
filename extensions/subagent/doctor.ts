@@ -135,6 +135,7 @@ function formatAgent(agent: AgentConfig, builtinNames: readonly string[] = []): 
 	if (agent.inputClassifier) parts.push(`classifier=${agent.inputClassifier.model}`);
 	if (agent.source !== "builtin" && builtinNames.includes(agent.name)) parts.push("覆盖 builtin");
 	if (agent.skills === "inherit") parts.push("skills=inherit");
+	else if (agent.skills && agent.skills.length === 0) parts.push("skills=none");
 	else if (agent.skills?.length) parts.push(`skills=${agent.skills.join(",")}`);
 	if (agent.inheritContextFiles === false) parts.push("context=none");
 	if (agent.extensions === "none") parts.push("extensions=none");

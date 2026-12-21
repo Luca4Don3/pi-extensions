@@ -38,6 +38,9 @@ writeAgent("git-status", "tools: read\ngitStatus: true\n");
 writeAgent("named-skills", "tools: read\nskills: [skills/foo, skills/bar]\n");
 writeAgent("named-skill-by-name", "tools: read\nskills: [pdf-tools]\n");
 writeAgent("missing-skill", "tools: read\nskills: [no-such-skill]\n");
+writeAgent("no-skills", "tools: read\nskills: none\n");
+writeAgent("empty-skills", "tools: read\nskills: []\n");
+writeAgent("comma-skills", "tools: read\nskills: skills/foo, skills/bar\n");
 
 test("frontmatter 解析三种资源开关", () => {
 	const { agents } = agentsModule.discoverAgents(dir, "project");
@@ -48,6 +51,9 @@ test("frontmatter 解析三种资源开关", () => {
 	assert.equal(find("default-res")?.inheritContextFiles, undefined);
 	assert.equal(find("default-res")?.skills, undefined);
 	assert.equal(find("default-res")?.extensions, undefined);
+	assert.deepEqual(find("no-skills")?.skills, []);
+	assert.deepEqual(find("empty-skills")?.skills, []);
+	assert.deepEqual(find("comma-skills")?.skills, ["skills/foo", "skills/bar"]);
 });
 
 test("extensions: none + subagent 工具产生 lint 警告", () => {
@@ -90,6 +96,14 @@ test("doctor 显示资源开关", () => {
 				skills: "inherit",
 				extensions: "none",
 			},
+			{
+				name: "no-skill",
+				description: "d",
+				source: "user",
+				filePath: "/y",
+				systemPrompt: "",
+				skills: [],
+			},
 		],
 		projectAgentsDir: null,
 		maxConcurrency: { raw: undefined, effective: 4, active: 0, queued: 0 },
@@ -98,6 +112,7 @@ test("doctor 显示资源开关", () => {
 	});
 	assert.match(report, /context=none/);
 	assert.match(report, /skills=inherit/);
+	assert.match(report, /skills=none/);
 	assert.match(report, /extensions=none/);
 });
 
@@ -245,6 +260,32 @@ test("skills 数组按名称解析项目技能目录", async () => {
 		const index = argv.indexOf("--skill");
 		assert.ok(index >= 0);
 		assert.equal(argv[index + 1], join(dir, ".pi", "skills", "pdf-tools"));
+	} finally {
+		restore();
+	}
+});
+
+test("skills: none 与空数组显式不加载", async () => {
+	const restore = withScript(argvScript);
+	try {
+		for (const name of ["no-skills", "empty-skills"]) {
+			const r = await invoke(name);
+			const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
+			assert.ok(argv.includes("--no-skills"));
+			assert.equal(argv.includes("--skill"), false);
+		}
+	} finally {
+		restore();
+	}
+});
+
+test("skills 字符串按逗号拆分", async () => {
+	const restore = withScript(argvScript);
+	try {
+		const r = await invoke("comma-skills");
+		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
+		const skills = argv.filter((arg, index) => argv[index - 1] === "--skill");
+		assert.deepEqual(skills, [join(dir, "skills/foo"), join(dir, "skills/bar")]);
 	} finally {
 		restore();
 	}

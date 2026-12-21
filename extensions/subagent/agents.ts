@@ -239,6 +239,11 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 		let skills: "inherit" | string[] | undefined;
 		if (typeof skillsRaw === "string" && skillsRaw.trim().toLowerCase() === "inherit") {
 			skills = "inherit";
+		} else if (typeof skillsRaw === "string" && skillsRaw.trim().toLowerCase() === "none") {
+			// 显式不加载：与未声明行为一致，但让 doctor 能区分“没写”和“写了 none”。
+			skills = [];
+		} else if (Array.isArray(skillsRaw) && skillsRaw.length === 0) {
+			skills = [];
 		} else {
 			skills = readStringList(skillsRaw);
 		}
