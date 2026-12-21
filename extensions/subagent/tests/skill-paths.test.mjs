@@ -30,6 +30,12 @@ writeSkill(join(userSkills, "team-skill"), "team-skill");
 fs.writeFileSync(join(userSkills, "quick.md"), "---\nname: quick\ndescription: quick fixture\n---\n");
 writeSkill(join(cwd, "skills", "custom"), "custom");
 fs.mkdirSync(join(cwd, "skills", "not-a-skill"), { recursive: true });
+fs.writeFileSync(join(cwd, "skills", "standalone.md"), "---\nname: standalone\ndescription: standalone fixture\n---\n");
+const repo = join(root, "repo");
+fs.mkdirSync(join(repo, ".git"), { recursive: true });
+writeSkill(join(repo, ".agents", "skills", "ancestor"), "ancestor");
+writeSkill(join(repo, ".pi", "skills", "proj"), "proj");
+fs.mkdirSync(join(repo, "sub"), { recursive: true });
 
 const roots = [projectSkills, userSkills];
 
@@ -57,6 +63,23 @@ test("路径形式相对 cwd 或绝对路径", () => {
 	assert.deepEqual(resolveAgentSkills([join(cwd, "skills", "custom")], cwd, roots).paths, [
 		join(cwd, "skills", "custom"),
 	]);
+	assert.deepEqual(resolveAgentSkills(["skills/standalone.md"], cwd, roots).paths, [
+		join(cwd, "skills", "standalone.md"),
+	]);
+});
+
+test("空数组不加载技能", () => {
+	assert.deepEqual(resolveAgentSkills([], cwd, roots), { paths: [], missing: [] });
+});
+
+test("从子目录向上查找 .agents/skills，停在仓库根", () => {
+	const sub = join(repo, "sub");
+	assert.deepEqual(resolveAgentSkills(["ancestor"], sub).paths, [join(repo, ".agents", "skills", "ancestor")]);
+});
+
+test(".pi/skills 只查当前 cwd，不向祖先查找", () => {
+	const sub = join(repo, "sub");
+	assert.deepEqual(resolveAgentSkills(["proj"], sub).missing, ["proj"]);
 });
 
 test("找不到的技能与缺少 SKILL.md 的目录进入 missing", () => {
