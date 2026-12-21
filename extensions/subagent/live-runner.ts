@@ -14,6 +14,7 @@ import { RpcClient } from "@earendil-works/pi-coding-agent";
 import type { AgentConfig } from "./agents.js";
 import { buildSubagentOutputPolicy, parseStructuredOutput } from "./format.js";
 import { buildChildEnvironment, readSubagentDepth } from "./env.js";
+import { buildHandbackPolicy, extractHandback } from "./handback.js";
 import { readDefaultReads } from "./default-reads.js";
 import { readGitStatus } from "./git-status.js";
 import { getFinalOutput, hasTextOutput } from "./message-output.js";
@@ -105,13 +106,19 @@ function toolArguments(agent: AgentConfig, requestedCodemode?: boolean): string[
 		let tools = agent.tools.filter((tool) => !denied.has(tool));
 		if (codemodeEnabled && !tools.includes("codemode")) tools = [...tools, "codemode"];
 		else if (codemode === false) tools = tools.filter((tool) => tool !== "codemode");
+		if (agent.handback && agent.extensions !== "none" && !denied.has("handback") && !tools.includes("handback")) {
+			tools = [...tools, "handback"];
+		}
 		if (tools.length > 0) args.push("--tools", tools.join(","));
 		else args.push("--no-tools");
 	} else if (agent.tools) {
 		args.push("--no-tools");
 	} else {
 		for (const tool of denied) exclude.add(tool);
-		if (codemodeEnabled) args.push("--tools", "+codemode");
+		const addTools: string[] = [];
+		if (codemodeEnabled) addTools.push("codemode");
+		if (agent.handback && agent.extensions !== "none" && !denied.has("handback")) addTools.push("handback");
+		if (addTools.length > 0) args.push("--tools", addTools.map((tool) => `+${tool}`).join(","));
 	}
 	if (!codemodeEnabled) exclude.add("codemode");
 	// live 无法在轮内转发 supervisor 提问。
@@ -124,6 +131,12 @@ function toolArguments(agent: AgentConfig, requestedCodemode?: boolean): string[
 
 async function buildArgs(input: LiveInput): Promise<{ args: string[]; tempDir: string; tempPromptPath: string }> {
 	const { agent, cwd, modelConfig } = input;
+	if (agent.handback) {
+		const denied = new Set((agent.disallowedTools ?? []).map((tool) => tool.trim()));
+		if (agent.extensions === "none") throw new Error("handback 需要加载扩展，但 agent 配置了 extensions: none。");
+		if (agent.tools !== undefined && agent.tools.length === 0) throw new Error("handback 需要工具，但 agent 配置了 tools: none。");
+		if (denied.has("handback")) throw new Error("handback 被 disallowedTools 禁用。");
+	}
 	const resolvedSkills = resolveAgentSkills(agent.skills, cwd);
 	if (resolvedSkills.missing.length > 0) {
 		throw new Error(`找不到技能：${resolvedSkills.missing.join(", ")}。检查 .pi/skills、.agents/skills 或用户 skills 目录；也可以改用路径。`);
@@ -157,6 +170,7 @@ async function buildArgs(input: LiveInput): Promise<{ args: string[]; tempDir: s
 		gitStatus ? `## Git status\n\n\`\`\`\n${gitStatus}\n\`\`\`` : undefined,
 		input.parentContext,
 		buildSubagentOutputPolicy(input.maxOutputChars),
+		agent.handback ? buildHandbackPolicy() : undefined,
 	]
 		.filter(Boolean)
 		.join("\n\n");
@@ -202,7 +216,23 @@ function makeResult(input: LiveInput, task: string, messages: Message[]): Single
 				: undefined) || "模型返回错误";
 		return result;
 	}
-	if (!hasTextOutput(messages)) {
+	if (input.agent.handback && result.failureKind === undefined) {
+		const extracted = extractHandback(messages);
+		if (extracted === undefined) {
+			result.stopReason = "handback";
+			result.failureKind = "handback";
+			result.errorMessage = "子代理未调用 handback；完成契约要求提交结构化结果。";
+			return result;
+		}
+		if (!extracted.ok) {
+			result.stopReason = "handback";
+			result.failureKind = "handback";
+			result.errorMessage = `handback 参数非法：${extracted.error}`;
+			return result;
+		}
+		result.handback = extracted.value;
+	}
+	if (!result.handback && !hasTextOutput(messages)) {
 		result.stopReason = "empty";
 		result.failureKind = "empty";
 		result.errorMessage = "子代理未返回任何文本输出";
@@ -211,7 +241,7 @@ function makeResult(input: LiveInput, task: string, messages: Message[]): Single
 }
 
 async function applyOutputContract(input: LiveInput, result: SingleResult): Promise<void> {
-	if (input.output !== "json" || result.exitCode !== 0 || result.failureKind || !hasTextOutput(result.messages)) {
+	if (input.output !== "json" || result.exitCode !== 0 || result.failureKind) {
 		return;
 	}
 	let parsed: unknown;

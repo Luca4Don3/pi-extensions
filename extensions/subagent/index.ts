@@ -35,6 +35,8 @@ import {
 } from "./mailbox.js";
 import { listBackgroundJobs } from "./background.js";
 import { detectUpstreamPiSubagents } from "./upstream.js";
+import { HANDBACK_ENV } from "./env.js";
+import { HANDBACK_DESCRIPTION, HANDBACK_TOOL, HandbackParams } from "./handback.js";
 
 export {
 	ALLOWED_AGENTS_ENV,
@@ -60,6 +62,20 @@ export default function (pi: ExtensionAPI) {
 	const mailboxJobId = process.env[MAILBOX_JOB_ID_ENV]?.trim();
 	const supervisorEnabled =
 		Boolean(mailboxJobId) && process.env.PI_SUBAGENT_SUPERVISOR_DISABLED !== "1";
+
+	// 只有父代理声明 handback 时才注册；主会话与未声明的子代理不占工具描述。
+	if (process.env[HANDBACK_ENV] === "1") {
+		pi.registerTool({
+			name: HANDBACK_TOOL,
+			label: "Handback",
+			description: HANDBACK_DESCRIPTION,
+			parameters: HandbackParams,
+			execute: async (_toolCallId, params) => ({
+				content: [{ type: "text" as const, text: `Handback recorded（${params.status ?? "done"}）。` }],
+				details: { ...params },
+			}),
+		});
+	}
 
 	pi.registerTool({
 		name: "subagent",

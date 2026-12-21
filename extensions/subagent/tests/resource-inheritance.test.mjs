@@ -41,6 +41,7 @@ writeAgent("missing-skill", "tools: read\nskills: [no-such-skill]\n");
 writeAgent("no-skills", "tools: read\nskills: none\n");
 writeAgent("empty-skills", "tools: read\nskills: []\n");
 writeAgent("comma-skills", "tools: read\nskills: skills/foo, skills/bar\n");
+writeAgent("handback", "tools: read\nhandback: true\n");
 
 test("frontmatter 解析三种资源开关", () => {
 	const { agents } = agentsModule.discoverAgents(dir, "project");
@@ -54,6 +55,7 @@ test("frontmatter 解析三种资源开关", () => {
 	assert.deepEqual(find("no-skills")?.skills, []);
 	assert.deepEqual(find("empty-skills")?.skills, []);
 	assert.deepEqual(find("comma-skills")?.skills, ["skills/foo", "skills/bar"]);
+	assert.equal(find("handback")?.handback, true);
 });
 
 test("extensions: none + subagent 工具产生 lint 警告", () => {
@@ -82,6 +84,17 @@ test("lint 报告找不到的技能", () => {
 	assert.ok(issues.some((issue) => issue.message.includes("找不到技能：no-such-skill")));
 });
 
+test("lint 报告 handback 与扩展/工具冲突", () => {
+	const issues = lintModule.lintAgents([
+		{ name: "hb-noext", description: "d", source: "user", filePath: "/x", systemPrompt: "", handback: true, extensions: "none" },
+		{ name: "hb-notools", description: "d", source: "user", filePath: "/x", systemPrompt: "", handback: true, tools: [] },
+		{ name: "hb-disallowed", description: "d", source: "user", filePath: "/x", systemPrompt: "", handback: true, disallowedTools: ["handback"] },
+	]);
+	assert.ok(issues.some((issue) => /handback 需要加载扩展/.test(issue.message)));
+	assert.ok(issues.some((issue) => /handback 需要工具/.test(issue.message)));
+	assert.ok(issues.some((issue) => /handback 被 disallowedTools 禁用/.test(issue.message)));
+});
+
 test("doctor 显示资源开关", () => {
 	const report = doctorModule.formatDoctorReport({
 		cwd: "/repo",
@@ -104,6 +117,14 @@ test("doctor 显示资源开关", () => {
 				systemPrompt: "",
 				skills: [],
 			},
+			{
+				name: "handback-agent",
+				description: "d",
+				source: "user",
+				filePath: "/z",
+				systemPrompt: "",
+				handback: true,
+			},
 		],
 		projectAgentsDir: null,
 		maxConcurrency: { raw: undefined, effective: 4, active: 0, queued: 0 },
@@ -113,6 +134,7 @@ test("doctor 显示资源开关", () => {
 	assert.match(report, /context=none/);
 	assert.match(report, /skills=inherit/);
 	assert.match(report, /skills=none/);
+	assert.match(report, /handback=on/);
 	assert.match(report, /extensions=none/);
 });
 
@@ -286,6 +308,42 @@ test("skills 字符串按逗号拆分", async () => {
 		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
 		const skills = argv.filter((arg, index) => argv[index - 1] === "--skill");
 		assert.deepEqual(skills, [join(dir, "skills/foo"), join(dir, "skills/bar")]);
+	} finally {
+		restore();
+	}
+});
+
+const handbackScript =
+	'const fs=require("fs");fs.writeFileSync(process.env.TEST_CLI_INFO,JSON.stringify({argv:process.argv,env:process.env.PI_SUBAGENT_HANDBACK}));console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"toolCall",name:"handback",arguments:{summary:"handback done",status:"done"}},{type:"text",text:"fallback text"}],usage:{input:1},stopReason:"stop"}}));';
+
+test("handback: true 注入工具、传递环境标记并优先使用 summary", async () => {
+	const infoPath = join(dir, "handback-info.json");
+	const previousInfo = process.env.TEST_CLI_INFO;
+	process.env.TEST_CLI_INFO = infoPath;
+	const restore = withScript(handbackScript);
+	try {
+		const r = await invoke("handback");
+		assert.notEqual(r.isError, true);
+		assert.match(r.content[0].text, /handback done/);
+		assert.equal(r.details.results[0].handback?.status, "done");
+		const info = JSON.parse(fs.readFileSync(infoPath, "utf8"));
+		assert.equal(info.env, "1");
+		assert.ok(info.argv.includes("--tools"));
+		assert.ok(info.argv.some((arg) => arg.split(",").includes("handback")));
+	} finally {
+		restore();
+		if (previousInfo === undefined) delete process.env.TEST_CLI_INFO;
+		else process.env.TEST_CLI_INFO = previousInfo;
+	}
+});
+
+test("handback: true 未调用 handback 时判失败", async () => {
+	const restore = withScript(argvScript);
+	try {
+		const r = await invoke("handback");
+		assert.equal(r.isError, true);
+		assert.equal(r.details.results[0].failureKind, "handback");
+		assert.match(r.content[0].text, /handback/);
 	} finally {
 		restore();
 	}

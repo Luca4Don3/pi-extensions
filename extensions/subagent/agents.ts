@@ -66,6 +66,8 @@ export interface AgentConfig {
 	disallowedTools?: string[];
 	/** 是否把当前 git status 快照注入系统提示。 */
 	gitStatus?: boolean;
+	/** 是否要求子代理在结束前调用 handback 提交结构化结果。 */
+	handback?: boolean;
 	/** 任务输入最大字符数；超过后拒绝启动。 */
 	maxTaskChars?: number;
 	/** 任务输入黑名单（大小写不敏感的纯文本子串）。 */
@@ -284,6 +286,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 		const forkTurns = readForkTurns(raw.forkTurns);
 		const disallowedTools = readStringList(raw.disallowedTools ?? raw.disallowed_tools);
 		const gitStatus = readBoolean(raw.gitStatus ?? raw.git_status);
+		const handback = readBoolean(raw.handback);
 		const maxTaskCharsRaw = Number(raw.maxTaskChars ?? raw.max_task_chars);
 		const maxTaskChars =
 			Number.isInteger(maxTaskCharsRaw) && maxTaskCharsRaw > 0 ? maxTaskCharsRaw : undefined;
@@ -318,6 +321,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 			forkTurns,
 			disallowedTools,
 			gitStatus,
+			handback,
 			maxTaskChars,
 			denyTaskPatterns,
 			requiresApproval,

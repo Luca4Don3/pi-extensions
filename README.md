@@ -32,6 +32,7 @@ pi-extensions/
 │   │   ├── env.ts                # 深度/白名单/信任环境变量
 │   │   ├── pi-cli.ts             # Pi 入口识别与子进程命令解析
 │   │   ├── skill-paths.ts        # 技能名称/路径解析
+│   │   ├── handback.ts           # handback 完成契约与消息提取
 │   │   ├── limiter.ts            # 共享与 per-agent 并发池
 │   │   ├── write-lock.ts         # 跨进程写锁
 │   │   ├── worktree.ts           # opt-in worktree
@@ -242,7 +243,7 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 | 上下文 | `forkTurns`、`defaultReads`、`gitStatus`、`inheritContextFiles`、`skills`、`extensions`、`cwd` |
 | 模型 | `model`、`:thinking` 后缀、`thinking`、模型作用域、Magpie 子代理默认（opt-in）、启动前存在性校验、`appendUsage` 用量上报 |
 | 工具与权限 | `tools`、`disallowedTools`、`codemode` 显式启用、`writes`、`allowed_subagents`、嵌套深度、项目 agent 确认 |
-| 可靠性 | 超时、整链时限、`maxTurns`、空回答判失败、`failureKind`、输入护栏、HITL 审批、分类器 tripwire、输出上限、JSON / `outputSchema`、`verify` 验收 |
+| 可靠性 | 超时、整链时限、`maxTurns`、空回答判失败、`failureKind`、输入护栏、HITL 审批、分类器 tripwire、输出上限、JSON / `outputSchema`、`handback` 完成契约、`verify` 验收 |
 | 隔离 | 同仓库写锁 + 跨进程锁、opt-in worktree、`unsetEnv`、路径与 symlink 防护 |
 | 观测与运维 | audit、artifact、`/subagent-doctor`、`/subagent-audit`、`subagent-jobs`、`/subagent-jobs` 任务树、双向 mailbox、Supervisor Q&A、进度节流 |
 | 成本 | `PI_SUBAGENT_MAX_COST_USD`、`PI_SUBAGENT_MAX_TOKENS` |
@@ -389,9 +390,9 @@ worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree:
 
 环境隔离：子进程默认继承父进程环境。agent frontmatter 可用 `unsetEnv`（逗号分隔）在启动前移除指定变量；代码控制的 `PI_SUBAGENT_DEPTH` / `PI_SUBAGENT_ALLOWED_AGENTS` 不会被覆盖。不要移除模型调用所需的凭据变量，否则子代理无法运行。
 
-失败分类：结果详情的 `failureKind` 区分 `spawn`（无法启动）、`timeout`、`aborted`、`empty`（无文本输出）、`model`（模型返回 error）、`output`（输出超限）、`runtime`（其他异常）、`acceptance`（验收命令未通过）、`budget`（用量预算耗尽）、`schema`（output: json 解析失败）、`turns`（超过最大轮次）。错误文本与并行摘要也会带上分类，便于决定重试、缩小任务还是放弃。
+失败分类：结果详情的 `failureKind` 区分 `spawn`（无法启动）、`timeout`、`aborted`、`empty`（无文本输出）、`model`（模型返回 error）、`output`（输出超限）、`runtime`（其他异常）、`acceptance`（验收命令未通过）、`budget`（用量预算耗尽）、`schema`（output: json 解析失败）、`turns`（超过最大轮次）、`handback`（未提交或参数非法）。错误文本与并行摘要也会带上分类，便于决定重试、缩小任务还是放弃。
 
-输出结构：`outputSchema` 接受内联 JSON 或 cwd 内相对路径，支持 `type`、`required`、`properties`、`items`、`enum`、`additionalProperties`、长度与数值范围；不符合时标记 `failureKind: "schema"`。
+输出结构：`outputSchema` 接受内联 JSON 或 cwd 内相对路径，支持 `type`、`required`、`properties`、`items`、`enum`、`additionalProperties`、长度与数值范围；不符合时标记 `failureKind: "schema"`。`handback` 是完成信号而不是输出格式，与 `outputSchema` 独立；两者都配置时子代理仍需提供合法 JSON 文本，并调用 `handback`。
 
 验收命令：agent frontmatter 可声明 `verify`，子代理正常完成后在相同工作目录执行该命令（默认 5 分钟超时，可用 `verifyTimeoutMs` 调整，最大 15 分钟）。命令只来自 agent 定义，模型无法传入；项目级 agent 的 `verify` 受项目信任确认保护。非 0 退出或超时会把任务判为失败（`failureKind: "acceptance"`），错误文本附带退出码与输出尾部。调用参数 `acceptance: false` 默认无效，只有宿主设置 `PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE=true` 时才允许跳过。验收命令在父进程环境执行，继承完整环境，不受 agent 的 `unsetEnv` 影响；不要把秘密放进任务文本或验收命令，也不要用验收命令做权限隔离。
 
@@ -463,6 +464,7 @@ agent frontmatter 字段见下一节。
 | `codemode` | 可选；`true` 默认启用 codemode，省略或 `false` 关闭；不会从父会话继承 |
 | `disallowedTools` | 可选；工具黑名单，在 `tools` allow-list 之后移除；继承模式下传给 `--exclude-tools` |
 | `gitStatus` | 可选；`true` 时把当前 git status 快照注入系统提示 |
+| `handback` | 可选；`true` 时子代理必须在结束前调用 `handback` 工具提交 `summary`/`status`/`artifacts`/`next`；缺失或非法判 `failureKind: "handback"` |
 | `maxTaskChars` | 可选；任务输入最大字符数，超过后拒绝启动 |
 | `denyTaskPatterns` | 可选；任务输入黑名单（大小写不敏感的纯文本子串） |
 | `requiresApproval` | 可选；`true` 时启动前必须由有 UI 的用户确认，无 UI 直接拒绝 |
@@ -652,8 +654,8 @@ inputClassifier:
 | --- | --- | --- |
 | [OpenCode](https://opencode.ai/docs/agents/) | 后台子代理、`sessionID` 语义、`taskId` 续聊、完成通知、排队/live steer、写锁/verify | 父/子会话实时合流 |
 | [Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents) | `forkTurns` 上下文边界、并发池、嵌套深度、`allowed_subagents`、root/depth/path 线程图、双向 mailbox、`wait_agent`/interrupt | 完整可恢复线程树、可读昵称、跨父进程消息总线 |
-| [Claude Code](https://code.claude.com/docs/en/sub-agents) | markdown agent 定义、独立上下文、per-agent 工具/模型、fork 全量上下文、`disallowedTools`、git 状态快照、named skills 预加载 | agent teams / SendMessage、sibling roster、`SubagentHandback` |
-| [Roo Code Boomerang](https://roocodeinc.github.io/Roo-Code/features/boomerang-tasks/) | 隔离 subtask、按角色委派、只回摘要、并行调查 | 任务栈/层级 UI、显式完成信号、逐 subtask 审批、orchestrator-only 无工具边界 |
+| [Claude Code](https://code.claude.com/docs/en/sub-agents) | markdown agent 定义、独立上下文、per-agent 工具/模型、fork 全量上下文、`disallowedTools`、git 状态快照、named skills 预加载、显式 handback | agent teams / SendMessage、sibling roster |
+| [Roo Code Boomerang](https://roocodeinc.github.io/Roo-Code/features/boomerang-tasks/) | 隔离 subtask、按角色委派、只回摘要、并行调查、显式完成信号 | 任务栈/层级 UI、逐 subtask 审批、orchestrator-only 无工具边界 |
 | [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/handoffs/) | 持久 session、`taskId` 恢复、`outputSchema`、HITL 审批、分类器 tripwire | handoff input filter、`RunState` 状态机 |
 | [Cursor Cloud Agents](https://cursor.com/docs/cloud-agents) | background job、worktree 隔离 | 云端独立 VM、跨仓库 workspace、长期运行与远程环境 |
 | [DSH PTC](https://deepseek-harness.github.io/deepseek-harness/en/reference/subsystems/ptc-runtime) | 通过 Pi codemode 直接编排 `tools.subagent`，只回传外层结果 | 自建 typed SDK / `native` / `ptc` / `both` 三种呈现；Pi codemode 已覆盖核心价值 |
@@ -663,7 +665,7 @@ inputClassifier:
 进一步可学习的方向：
 
 1. **运行中任务控制**：已支持 `interrupt`、排队 `send`、live RPC `steer`、写任务锁和 verify；状态流/父会话合流仍是下一步。
-2. **任务层级与完成契约**：`parentJobId`、任务栈、显式 `handback`/完成信号，让父 Agent 能稳定恢复和导航。
+2. **任务层级与完成契约**：`parentJobId`、显式 `handback` 已支持；任务栈与可恢复导航仍是下一步。
 3. **输入护栏**：在 spawn 前做输入校验/tripwire，而不是只校验输出；OpenAI Agents SDK 的 guardrail 模型值得借鉴。
 4. **更细的工具策略**：named skills 预加载已支持（按名称或路径）；agent teams 的工具继承与通信仍是下一步。
 5. **云端隔离**：Cursor 的 cloud agents 使用独立环境；当前 worktree 只解决本地并发，不解决远程长任务。
