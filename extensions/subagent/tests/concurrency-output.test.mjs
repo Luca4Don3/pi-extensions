@@ -66,8 +66,8 @@ const base={agentScope:'project',confirmProjectAgents:false};
 const ctx={cwd:dir,hasUI:false};
 async function withScript(code,fn) {
  const script=join(dir,`child-${Math.random()}.cjs`);fs.writeFileSync(script,code);
- const prev=process.argv[1];process.argv[1]=script;
- try{return await fn();}finally{process.argv[1]=prev;}
+ const prev=process.env.PI_SUBAGENT_CLI;process.env.PI_SUBAGENT_CLI=script;
+ try{return await fn();}finally{process.env.PI_SUBAGENT_CLI=prev ?? "";}
 }
 
 test('真实工具合并最终、详情及链输入，保留输出截断',async()=>{
@@ -158,7 +158,7 @@ for (const mode of ['once', 'repeat', 'close', 'progress']) test(`独立宿主�
  const live=${JSON.stringify(live)},mode=${JSON.stringify(mode)},prompts=[];
  const original=fs.promises.mkdtemp;
  fs.promises.mkdtemp=async(...args)=>{const p=await original(...args);prompts.push(p);return p;};
- process.argv[1]=${JSON.stringify(backend)};
+ process.env.PI_SUBAGENT_CLI=${JSON.stringify(backend)};
  let updates=0,throws=0;
  const result=await tools[0].execute('id',{agentScope:'project',confirmProjectAgents:false,tasks:Array.from({length:8},(_,i)=>({agent:'controlled',task:String(i+1)}))},undefined,(partial)=>{
   updates++;

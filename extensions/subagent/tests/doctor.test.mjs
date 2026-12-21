@@ -50,6 +50,23 @@ test("报告包含并发、嵌套、落盘与 agent 配置", () => {
 	assert.match(report, /allowed=scout/);
 });
 
+test("报告展示子代理与 live 入口来源", () => {
+	const report = formatDoctorReport({
+		cwd: "/repo",
+		agents: [],
+		projectAgentsDir: null,
+		maxConcurrency: { raw: undefined, effective: 4, active: 0, queued: 0 },
+		depth: { current: 0, max: 2 },
+		artifacts: { root: "/tmp/x", sessions: 0, files: 0, bytes: 0 },
+		cli: {
+			subagent: "/usr/local/bin/node /pkg/dist/bundle/cli.js（宿主安装目录的 CLI bundle）",
+			live: "/pkg/dist/bundle/cli.js",
+		},
+	});
+	assert.match(report, /子代理入口: \/usr\/local\/bin\/node .*cli\.js/);
+	assert.match(report, /live 入口: \/pkg\/dist\/bundle\/cli\.js/);
+});
+
 test("未设置并发环境变量时显示默认说明", () => {
 	const report = formatDoctorReport({
 		cwd: "/repo",

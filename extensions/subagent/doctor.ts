@@ -71,6 +71,8 @@ export interface DoctorInput {
 	};
 	/** 同时安装的上游 pi-subagents。 */
 	upstream?: { source?: string };
+	/** 子进程入口解析结果，便于嵌入宿主排查。 */
+	cli?: { subagent: string; live: string };
 }
 
 function formatBytes(bytes: number): string {
@@ -202,6 +204,10 @@ export function formatDoctorReport(input: DoctorInput): string {
 	}
 	if (input.upstream) {
 		lines.push(`- 上游 pi-subagents 同时安装: ${input.upstream.source ?? "(未知路径)"}；两个实现都会注册 subagent，请只保留一个`);
+	}
+	if (input.cli) {
+		lines.push(`- 子代理入口: ${input.cli.subagent}`);
+		lines.push(`- live 入口: ${input.cli.live}`);
 	}
 	if (input.environment?.length) {
 		lines.push("", "环境:");

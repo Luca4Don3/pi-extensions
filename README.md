@@ -30,6 +30,7 @@ pi-extensions/
 │   │   ├── constants.ts          # 固定上限
 │   │   ├── format.ts             # 压缩与格式化
 │   │   ├── env.ts                # 深度/白名单/信任环境变量
+│   │   ├── pi-cli.ts             # Pi 入口识别与子进程命令解析
 │   │   ├── limiter.ts            # 共享与 per-agent 并发池
 │   │   ├── write-lock.ts         # 跨进程写锁
 │   │   ├── worktree.ts           # opt-in worktree
@@ -217,6 +218,8 @@ pi -e ~/pi-extensions/extensions/subagent/index.ts
 
 最低支持 Pi 1.1.0，CI 使用最新稳定版（`@latest`）。Node 侧要求 `>=22.19.0`（pi 1.4.0 的 engines 下限），因此 Node 20 / 21 不在支持范围，Node 22 / 24 为 LTS，Node 23 仅作非 LTS 回归。
 
+已在 Pi 1.10.0（2026-12-12 发布）上验证：类型检查与全部单元测试通过。1.10.0 的破坏性变更只涉及 codemode 的 `reachesTools`（延迟注册的工具不再列入可达工具），本仓库扩展都同步注册工具、未使用该接口，因此不受影响。`pi.appendUsage()`（1.8.0+）、`RpcClient`、`getPackageDir()` 等所用接口保持兼容；1.10.0 对 `before_agent_start` 系统提示的模型归属修复对 `chinese-prompt` 是正向修正。
+
 ---
 
 # Subagent
@@ -393,7 +396,7 @@ worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree:
 
 诊断命令：在 TUI 中执行：
 
-- `/subagent-doctor`：agent 数量与来源、内置覆盖、标签汇总（重复标签会标记 `agentTags` 歧义）、无标签角色、codemode 状态、forkTurns、并发池、嵌套深度、worktree 残留、落盘统计、静态配置检查
+- `/subagent-doctor`：agent 数量与来源、内置覆盖、标签汇总（重复标签会标记 `agentTags` 歧义）、无标签角色、codemode 状态、forkTurns、并发池、嵌套深度、worktree 残留、落盘统计、子代理与 live 入口来源、静态配置检查
 - `subagent-jobs`：查询、等待或取消 `background: true` 启动的后台子代理
 - `/subagent-jobs`：在 TUI 中查看后台任务树、父子层级与完成摘要（handback）
 - `/subagent-audit [days]`：汇总最近 N 天（默认 7）的调用次数、失败分类、按天趋势、成本/tokens 与最近失败样本
@@ -410,6 +413,8 @@ worktree 隔离：调用参数 `worktree: true` 或 agent frontmatter `worktree:
 
 | 变量 | 默认 | 作用 |
 | --- | --- | --- |
+| `PI_SUBAGENT_CLI` | 自动识别 | 子代理使用的 Pi 入口；嵌入宿主或 PATH 中没有 `pi` 时指定。`.js`/`.cjs`/`.mjs` 脚本用当前 Node 执行，其他值作为命令（Windows 建议给脚本或 `.exe` 路径） |
+| `PI_SUBAGENT_RPC_CLI` | 自动识别 | live 子代理的 CLI 脚本路径，优先于 `PI_SUBAGENT_CLI` |
 | `PI_SUBAGENT_TRUST_PROJECT_AGENTS` | 未设置 | 只接受严格 `true`/`false`；为 `true` 时允许模型跳过项目 agent 确认 |
 | `PI_SUBAGENT_MAX_CONCURRENCY` | `4` | 进程级共享并发池，范围 1–16 |
 | `PI_SUBAGENT_MAX_DEPTH` | `2` | 最大嵌套深度，`0` 表示不限 |
@@ -555,6 +560,7 @@ agent 可用 `defaultReads` 预读 `README.md`、`AGENTS.md` 或项目约定文�
 - `live: true` 使用 `pi --mode rpc` 长连接，支持运行中 steer；写任务每轮持有写锁，verify 和 JSON 输出契约按轮执行
 - live worktree 在 `subagent-jobs close` 或会话退出时提交改动并返回 `pi-agent-*` 分支；会话退出会等待收尾完成，不 close 会保持工作树占用
 - live 子进程在后台保留，父会话退出时统一停止；RPC 进程不跨父进程重启接管
+- live 由 `RpcClient` 用 PATH 中的 `node` 启动；仅有 Bun 或精简容器没有 `node` 时，live 无法工作，普通子代理不受影响
 
 ### 子代理提问（Supervisor Q&A）
 
@@ -608,7 +614,7 @@ return results.map((result) =>
 );
 ```
 
-主 Agent 在 codemode 脚本里可以批量启动 subagent、过滤/汇总结果；子调用仍走完整的 subagent 工具管线。已在 Pi 1.9.1 上实测 `tools.subagent` 返回正常。
+主 Agent 在 codemode 脚本里可以批量启动 subagent、过滤/汇总结果；子调用仍走完整的 subagent 工具管线。已在 Pi 1.10.0 上实测 `tools.subagent` 返回正常；需要签名时可用 `api("subagent")` 查询。`subagent-jobs` 的名字含连字符，脚本里写 `tools["subagent-jobs"]` 或 `api("subagent-jobs")`，不要写成 `tools.subagent-jobs`。
 
 ### 输入护栏与 git 快照
 
@@ -770,7 +776,7 @@ Pi 的 `/reload` 会先移除旧实例的策略并关闭它们的连接池，再
 
 `opencode.ai` 在注册表里默认 `passthrough`。模型请求的代理与路由交给专门的代理工具（例如 Magpie），本仓库不重复干预；如需临时对照某条链路，仍可用 `/net-doctor set opencode.ai ...` 覆盖，`passthrough` 和 `reset` 恢复默认处理。
 
-Net Doctor 从 Pi 宿主的安装目录加载 `undici`。以 SDK 嵌入 Pi 的宿主应提供支持 `dispatcher` 的 `fetch`，并在销毁扩展前派发 `session_shutdown`。
+Net Doctor 按顺序解析 `undici`：先跟随 Pi 宿主的安装目录（`getPackageDir()`），失败时再尝试扩展自身的依赖。以 SDK 嵌入 Pi 的宿主应提供支持 `dispatcher` 的 `fetch`，并在销毁扩展前派发 `session_shutdown`；若宿主包布局不暴露 `undici`，请把 `undici` 安装到扩展可解析的位置。
 
 ---
 

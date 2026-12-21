@@ -12,6 +12,7 @@ import { lintAgents } from "./lint.js";
 import { MAGPIE_ROUTING_ENV, magpieRoutingEnabled, readMagpieSubagentSettings } from "./magpie-config.js";
 import { checkModel } from "./model-check.js";
 import { MODEL_SCOPE_ENV, resolveModelScope } from "./model-scope.js";
+import { describePiCli } from "./pi-cli.js";
 import { detectUpstreamPiSubagents } from "./upstream.js";
 
 export function registerDoctorCommand(pi: ExtensionAPI): void {
@@ -81,6 +82,7 @@ export function registerDoctorCommand(pi: ExtensionAPI): void {
 					}
 					: undefined,
 				upstream: upstream.found ? { source: upstream.source } : undefined,
+				cli: describePiCli(),
 				environment: [
 					{
 						key: MAX_CONCURRENCY_ENV,
