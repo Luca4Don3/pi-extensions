@@ -92,13 +92,13 @@ test("runner 将 defaultReads 注入系统提示", async () => {
 		ui: { confirm: async () => true },
 		sessionManager: { getSessionId: () => "test-session-default-reads" },
 	};
-	const previousArgv1 = process.argv[1];
+	const previousCli = process.env.PI_SUBAGENT_CLI;
 	const script = path.join(dir, "child.cjs");
 	fs.writeFileSync(
 		script,
 		'const fs=require("fs");const i=process.argv.indexOf("--append-system-prompt");const p=fs.readFileSync(process.argv[i+1],"utf8");const text=p.includes("alpha-content")?"preloaded-ok":"missing";console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text}],usage:{input:1},stopReason:"stop"}}));',
 	);
-	process.argv[1] = script;
+	process.env.PI_SUBAGENT_CLI = script;
 	try {
 		const r = await tool.execute(
 			"id",
@@ -110,7 +110,7 @@ test("runner 将 defaultReads 注入系统提示", async () => {
 		assert.notEqual(r.isError, true);
 		assert.match(r.content[0].text, /preloaded-ok/);
 	} finally {
-		process.argv[1] = previousArgv1;
+		process.env.PI_SUBAGENT_CLI = previousCli ?? "";
 		fs.rmSync(dir, { recursive: true, force: true });
 		fs.rmSync(path.join(os.tmpdir(), "pi-subagent-outputs", "test-session-default-reads"), { recursive: true, force: true });
 	}

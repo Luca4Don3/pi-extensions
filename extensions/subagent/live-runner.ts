@@ -18,6 +18,7 @@ import { readDefaultReads } from "./default-reads.js";
 import { readGitStatus } from "./git-status.js";
 import { getFinalOutput, hasTextOutput } from "./message-output.js";
 import { loadOutputSchema, validateAgainstSchema } from "./output-schema.js";
+import { resolvePiCliPath } from "./pi-cli.js";
 import { getWriteLock } from "./write-lock.js";
 import { runAcceptance, type AcceptanceExec } from "./acceptance.js";
 import type { ResolvedModelConfig } from "./model-config.js";
@@ -350,13 +351,9 @@ export async function startLiveSession(input: LiveInput, callbacks: LiveCallback
 	// live 会话在当前轮结束后才回读消息，无法在轮内转发 supervisor 提问；
 	// 明确禁用，避免子代理调用后一直等待。
 	env.PI_SUBAGENT_SUPERVISOR_DISABLED = "1";
-	const envCli = process.env.PI_SUBAGENT_RPC_CLI?.trim();
-	const currentScript = process.argv[1];
-	const validScript =
-		currentScript && !currentScript.startsWith("/$bunfs/root/") && fs.existsSync(currentScript)
-			? currentScript
-			: undefined;
-	const cliPath = envCli || validScript || undefined;
+	// 只在能确认入口属于 Pi 包时才传 cliPath；否则 RpcClient 的默认
+	// 相对路径 dist/cli.js 会以子代理 cwd 解析而失败。
+	const cliPath = resolvePiCliPath();
 	const client = new RpcClient({
 		cwd: input.cwd,
 		env: env as Record<string, string>,

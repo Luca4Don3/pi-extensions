@@ -39,18 +39,18 @@ const ctx = {
 	ui: { confirm: async () => true },
 	sessionManager: { getSessionId: () => "test-session-acceptance-toggle" },
 };
-const previousArgv1 = process.argv[1];
+const previousCli = process.env.PI_SUBAGENT_CLI;
 const previousEnv = process.env[SKIP_ACCEPTANCE_ENV];
 function withScript(code) {
 	const script = join(dir, `child-${Math.random().toString(36).slice(2)}.cjs`);
 	fs.writeFileSync(script, code);
-	process.argv[1] = script;
+	process.env.PI_SUBAGENT_CLI = script;
 	return () => {
-		process.argv[1] = previousArgv1;
+		process.env.PI_SUBAGENT_CLI = previousCli ?? "";
 	};
 }
 after(() => {
-	process.argv[1] = previousArgv1;
+	process.env.PI_SUBAGENT_CLI = previousCli ?? "";
 	if (previousEnv === undefined) delete process.env[SKIP_ACCEPTANCE_ENV];
 	else process.env[SKIP_ACCEPTANCE_ENV] = previousEnv;
 	fs.rmSync(dir, { recursive: true, force: true });

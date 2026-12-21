@@ -39,12 +39,12 @@ fs.writeFileSync(script, [
 	"console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text}],usage:{input:1,output:1},stopReason:'stop'}}));",
 	"});",
 ].join("\n"));
-const previousScript = process.argv[1];
+const previousCli = process.env.PI_SUBAGENT_CLI;
 const previousTrust = process.env.PI_SUBAGENT_TRUST_PROJECT_AGENTS;
-process.argv[1] = script;
+process.env.PI_SUBAGENT_CLI = script;
 delete process.env.PI_SUBAGENT_TRUST_PROJECT_AGENTS;
 after(() => {
-	process.argv[1] = previousScript;
+	process.env.PI_SUBAGENT_CLI = previousCli ?? "";
 	if (previousTrust === undefined) delete process.env.PI_SUBAGENT_TRUST_PROJECT_AGENTS;
 	else process.env.PI_SUBAGENT_TRUST_PROJECT_AGENTS = previousTrust;
 	// 每个用例都会 spawn 子进程，fixture 目录必须回收，否则本地反复跑测试会一直增长。

@@ -76,13 +76,13 @@ test("parallel 与 chain 的每个步骤都支持 agentTags", async () => {
 		ui: { confirm: async () => true },
 		sessionManager: { getSessionId: () => "test-session-agent-tags" },
 	};
-	const previousArgv1 = process.argv[1];
+	const previousCli = process.env.PI_SUBAGENT_CLI;
 	const script = path.join(dir, "child.cjs");
 	fs.writeFileSync(
 		script,
 		'console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:"ok"}],usage:{input:1},stopReason:"stop"}}));',
 	);
-	process.argv[1] = script;
+	process.env.PI_SUBAGENT_CLI = script;
 	try {
 		const tasks = await tool.execute(
 			"id",
@@ -111,7 +111,7 @@ test("parallel 与 chain 的每个步骤都支持 agentTags", async () => {
 		assert.notEqual(chain.isError, true);
 		assert.equal(chain.details.results[0].agent, "alpha");
 	} finally {
-		process.argv[1] = previousArgv1;
+		process.env.PI_SUBAGENT_CLI = previousCli ?? "";
 		fs.rmSync(dir, { recursive: true, force: true });
 		fs.rmSync(path.join(os.tmpdir(), "pi-subagent-outputs", "test-session-agent-tags"), { recursive: true, force: true });
 	}

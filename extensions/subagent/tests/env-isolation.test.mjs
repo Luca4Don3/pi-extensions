@@ -80,18 +80,18 @@ const ctx = {
 	ui: { confirm: async () => true },
 	sessionManager: { getSessionId: () => "test-session-env" },
 };
-const previousArgv1 = process.argv[1];
+const previousCli = process.env.PI_SUBAGENT_CLI;
 const previousSecret = process.env.TEST_SECRET;
 function withScript(code) {
 	const script = join(dir, `child-${Math.random().toString(36).slice(2)}.cjs`);
 	fs.writeFileSync(script, code);
-	process.argv[1] = script;
+	process.env.PI_SUBAGENT_CLI = script;
 	return () => {
-		process.argv[1] = previousArgv1;
+		process.env.PI_SUBAGENT_CLI = previousCli ?? "";
 	};
 }
 after(() => {
-	process.argv[1] = previousArgv1;
+	process.env.PI_SUBAGENT_CLI = previousCli ?? "";
 	if (previousSecret === undefined) delete process.env.TEST_SECRET;
 	else process.env.TEST_SECRET = previousSecret;
 	fs.rmSync(dir, { recursive: true, force: true });

@@ -99,17 +99,17 @@ const ctx = {
 	ui: { confirm: async () => true },
 	sessionManager: { getSessionId: () => "test-session-tools" },
 };
-const previousArgv1 = process.argv[1];
+const previousCli = process.env.PI_SUBAGENT_CLI;
 function withScript(code) {
 	const script = join(dir, `child-${Math.random().toString(36).slice(2)}.cjs`);
 	fs.writeFileSync(script, code);
-	process.argv[1] = script;
+	process.env.PI_SUBAGENT_CLI = script;
 	return () => {
-		process.argv[1] = previousArgv1;
+		process.env.PI_SUBAGENT_CLI = previousCli ?? "";
 	};
 }
 after(() => {
-	process.argv[1] = previousArgv1;
+	process.env.PI_SUBAGENT_CLI = previousCli ?? "";
 	fs.rmSync(dir, { recursive: true, force: true });
 	fs.rmSync(join(tmpdir(), "pi-subagent-outputs", "test-session-tools"), { recursive: true, force: true });
 });

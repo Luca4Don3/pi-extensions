@@ -80,18 +80,18 @@ const ctx = {
 	ui: { confirm: async () => true },
 	sessionManager: { getSessionId: () => "test-session-model-scope" },
 };
-const previousArgv1 = process.argv[1];
+const previousCli = process.env.PI_SUBAGENT_CLI;
 const previousScope = process.env[MODEL_SCOPE_ENV];
 function withScript(code) {
 	const script = join(dir, `child-${Math.random().toString(36).slice(2)}.cjs`);
 	fs.writeFileSync(script, code);
-	process.argv[1] = script;
+	process.env.PI_SUBAGENT_CLI = script;
 	return () => {
-		process.argv[1] = previousArgv1;
+		process.env.PI_SUBAGENT_CLI = previousCli ?? "";
 	};
 }
 after(() => {
-	process.argv[1] = previousArgv1;
+	process.env.PI_SUBAGENT_CLI = previousCli ?? "";
 	if (previousScope === undefined) delete process.env[MODEL_SCOPE_ENV];
 	else process.env[MODEL_SCOPE_ENV] = previousScope;
 	fs.rmSync(dir, { recursive: true, force: true });

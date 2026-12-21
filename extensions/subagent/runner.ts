@@ -21,6 +21,7 @@ import { getAgentLimiter, sharedLimiter } from "./limiter.js";
 import { getFinalOutput, hasTextOutput } from "./message-output.js";
 import { LineBuffer, MessageBuffer, TailBuffer, ToolIdBuffer } from "./output-buffer.js";
 import { waitForProcess } from "./process-lifecycle.js";
+import { resolvePiInvocation } from "./pi-cli.js";
 import { describeSpawnFailure } from "./spawn-failure.js";
 import { accumulateUsage, buildUsageRecord, createUsageStats } from "./usage.js";
 import type { ResolvedModelConfig } from "./model-config.js";
@@ -42,22 +43,6 @@ async function writePromptToTempFile(agentName: string, prompt: string): Promise
 		await fs.promises.writeFile(filePath, prompt, { encoding: "utf-8", mode: 0o600 });
 	});
 	return { dir: tmpDir, filePath };
-}
-
-function getPiInvocation(args: string[]): { command: string; args: string[] } {
-	const currentScript = process.argv[1];
-	const isBunVirtualScript = currentScript?.startsWith("/$bunfs/root/");
-	if (currentScript && !isBunVirtualScript && fs.existsSync(currentScript)) {
-		return { command: process.execPath, args: [currentScript, ...args] };
-	}
-
-	const execName = path.basename(process.execPath).toLowerCase();
-	const isGenericRuntime = /^(node|bun)(\.exe)?$/.test(execName);
-	if (!isGenericRuntime) {
-		return { command: process.execPath, args };
-	}
-
-	return { command: "pi", args };
 }
 
 export async function runSingleAgent(
@@ -315,7 +300,7 @@ async function runSingleAgentUnqueued(
 		let timedOut = false;
 		let turnsExceeded = false;
 		const exitCode = await new Promise<number>((resolve, reject) => {
-			const invocation = getPiInvocation(args);
+			const invocation = resolvePiInvocation(args);
 			const proc = spawn(invocation.command, invocation.args, {
 				cwd: effectiveCwd,
 				shell: false,

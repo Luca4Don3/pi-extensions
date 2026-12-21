@@ -87,12 +87,19 @@ export interface UndiciLike {
 }
 
 export function loadUndici(): UndiciLike {
-	// Both Pi's extension loader and SDK expose the host package root.
-	const manifest = join(getPackageDir(), "package.json");
+	// 优先跟随宿主版本（Pi CLI 与 SDK 都从包根暴露依赖）；扩展被单独安装时
+	// 再从自身解析，避免宿主布局变化后直接失效。
 	try {
-		return createRequire(manifest)("undici") as UndiciLike;
-	} catch (cause) {
-		throw new Error("无法从 Pi 安装目录定位 undici", { cause });
+		const hostManifest = join(getPackageDir(), "package.json");
+		return createRequire(hostManifest)("undici") as UndiciLike;
+	} catch (hostCause) {
+		try {
+			return createRequire(import.meta.url)("undici") as UndiciLike;
+		} catch (cause) {
+			throw new Error("无法定位 undici：Pi 安装目录与扩展自身依赖中都没有它", {
+				cause: cause ?? hostCause,
+			});
+		}
 	}
 }
 

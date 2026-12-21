@@ -30,6 +30,7 @@ pi 工具调用
 | `default-reads.ts` | agent 预读文件与大小限制 |
 | `format.ts` | 输出压缩、格式化、artifact/worktree 提示 |
 | `env.ts` | 深度、白名单、信任环境变量 |
+| `pi-cli.ts` | Pi 入口识别、子进程命令与 live CLI 解析 |
 | `limiter.ts` | 共享池与 per-agent 并发池 |
 | `write-lock.ts` | 进程内 + 跨进程写锁 |
 | `worktree.ts` | opt-in git worktree 隔离 |

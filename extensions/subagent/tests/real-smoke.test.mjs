@@ -57,25 +57,19 @@ if (enabled && !skip) {
 	});
 
 	test("真实 pi 子进程返回结果并写入审计", { skip, timeout: 120000 }, async () => {
-		const previousArgv1 = process.argv[1];
-		process.argv[1] = "";
-		try {
-			const r = await tool.execute(
-				"id",
-				{ agent: "smoke", task: "Reply with exactly OK.", agentScope: "project", confirmProjectAgents: true },
-				undefined,
-				undefined,
-				ctx,
-			);
-			assert.notEqual(r.isError, true, JSON.stringify(r.content));
-			assert.match(r.content[0].text, /OK/);
-			const audit = join(tmpdir(), "pi-subagent-outputs", "test-session-real-smoke", "runs.jsonl");
-			assert.ok(fs.existsSync(audit), "应写入审计");
-			const line = JSON.parse(fs.readFileSync(audit, "utf8").trim().split("\n").at(-1));
-			assert.equal(line.agent, "smoke");
-			assert.equal(line.exitCode, 0);
-		} finally {
-			process.argv[1] = previousArgv1;
-		}
+		const r = await tool.execute(
+			"id",
+			{ agent: "smoke", task: "Reply with exactly OK.", agentScope: "project", confirmProjectAgents: true },
+			undefined,
+			undefined,
+			ctx,
+		);
+		assert.notEqual(r.isError, true, JSON.stringify(r.content));
+		assert.match(r.content[0].text, /OK/);
+		const audit = join(tmpdir(), "pi-subagent-outputs", "test-session-real-smoke", "runs.jsonl");
+		assert.ok(fs.existsSync(audit), "应写入审计");
+		const line = JSON.parse(fs.readFileSync(audit, "utf8").trim().split("\n").at(-1));
+		assert.equal(line.agent, "smoke");
+		assert.equal(line.exitCode, 0);
 	});
 }

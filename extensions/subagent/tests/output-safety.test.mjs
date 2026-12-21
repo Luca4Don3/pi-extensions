@@ -159,7 +159,7 @@ test("信任边界：未授权时模型传 false，有 UI 必须真的询问", a
 test("信任边界：宿主授权后 false 才真正跳过确认，无 UI 也执行", async () => {
 	const script = join(dir, 'trust-skip.cjs');
 	writeFileSync(script, `console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'授权跳过'}],usage:{input:1},stopReason:'stop'}}));`);
-	const previous = process.argv[1]; process.argv[1] = script;
+	const previous = process.env.PI_SUBAGENT_CLI; process.env.PI_SUBAGENT_CLI = script;
 	const asked = [];
 	const ui = {confirm: async (title, body) => { asked.push({title, body}); return true; }};
 	try {
@@ -170,7 +170,7 @@ test("信任边界：宿主授权后 false 才真正跳过确认，无 UI 也执
 		const noUi = await withHostTrust('true', () => tool.execute('id', {...params, confirmProjectAgents: false}, undefined, undefined, {cwd: dir, hasUI: false}));
 		assert.notEqual(noUi.isError, true);
 		assert.match(noUi.content[0].text, /授权跳过/);
-	} finally { process.argv[1] = previous; }
+	} finally { process.env.PI_SUBAGENT_CLI = previous ?? ""; }
 });
 
 test("信任边界：授权值非法时显式报错且不回显原值", async () => {
@@ -184,7 +184,7 @@ test("信任边界：授权值非法时显式报错且不回显原值", async ()
 test("真实输出淘汰不重复统计用量，false 不新增信任状态", async () => {
 	const script = join(dir, 'child.cjs');
 	writeFileSync(script, `for(let i=0;i<300;i++) console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'中文😀'+i}],usage:{input:1,output:2},stopReason:'stop'}}));`);
-	const previous = process.argv[1]; process.argv[1] = script;
+	const previous = process.env.PI_SUBAGENT_CLI; process.env.PI_SUBAGENT_CLI = script;
 	try {
 		const r = await withHostTrust('true', () => tool.execute('id', {...params,confirmProjectAgents:false}, undefined, undefined, {cwd:dir,hasUI:false}));
 		assert.notEqual(r.isError, true);
@@ -193,7 +193,7 @@ test("真实输出淘汰不重复统计用量，false 不新增信任状态", as
 		assert.equal(r.details.results[0].messagesTruncated, true);
 		const denied = await tool.execute('id', params, undefined, undefined, {cwd:dir,hasUI:false});
 		assert.equal(denied.isError, true);
-	} finally { process.argv[1] = previous; }
+	} finally { process.env.PI_SUBAGENT_CLI = previous ?? ""; }
 });
 
 test("仅用户来源无 UI 不受项目确认影响，真实 stderr 截断可见", async () => {
@@ -202,15 +202,15 @@ test("仅用户来源无 UI 不受项目确认影响，真实 stderr 截断可�
 	writeFileSync(join(userDir, 'agents', 'user-safety.md'), '---\nname: user-safety\ndescription: 测试\n---\n测试');
 	const script = join(dir, 'stderr.cjs');
 	writeFileSync(script, `process.stderr.write('中'.repeat(65536)); console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'完成'}],usage:{input:1},stopReason:'stop'}}));`);
-	const previous = process.argv[1]; const previousDir = process.env.PI_CODING_AGENT_DIR;
-	process.argv[1] = script; process.env.PI_CODING_AGENT_DIR = userDir;
+	const previous = process.env.PI_SUBAGENT_CLI; const previousDir = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_SUBAGENT_CLI = script; process.env.PI_CODING_AGENT_DIR = userDir;
 	try {
 		const r = await tool.execute('id', {agent:'user-safety',task:'测试',agentScope:'both',confirmProjectAgents:true}, undefined, undefined, {cwd:dir,hasUI:false});
 		assert.notEqual(r.isError, true);
 		assert.equal(r.details.results[0].stderrTruncated, true);
 		assert.match(r.details.results[0].stderr, /已截断/);
 	} finally {
-		process.argv[1] = previous;
+		process.env.PI_SUBAGENT_CLI = previous ?? "";
 		if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousDir;
 	}
@@ -219,11 +219,11 @@ test("仅用户来源无 UI 不受项目确认影响，真实 stderr 截断可�
 test("真实超大 stdout 单行停止子进程并显式失败", async () => {
 	const script = join(dir, 'overflow.cjs');
 	writeFileSync(script, `process.stdout.write('x'.repeat(1048577)); setInterval(()=>{},1000);`);
-	const previous = process.argv[1]; process.argv[1] = script;
+	const previous = process.env.PI_SUBAGENT_CLI; process.env.PI_SUBAGENT_CLI = script;
 	try {
 		const r = await withHostTrust('true', () => tool.execute('id', {...params,confirmProjectAgents:false}, undefined, undefined, {cwd:dir,hasUI:false}));
 		assert.equal(r.isError, true); assert.match(r.content[0].text, /1048576/);
-	} finally { process.argv[1] = previous; }
+	} finally { process.env.PI_SUBAGENT_CLI = previous ?? ""; }
 });
 
 for (const source of ['message_end', 'turn_end']) {
@@ -245,7 +245,7 @@ emit({type:'turn_end',toolResults:ids.map(result)});
 emit({type:'message_end',message:assistant});
 setInterval(()=>{},1000);
 `);
-		const previous = process.argv[1]; process.argv[1] = script;
+		const previous = process.env.PI_SUBAGENT_CLI; process.env.PI_SUBAGENT_CLI = script;
 		try {
 			const r = await withHostTrust('true', () => tool.execute('id', {...params,confirmProjectAgents:false}, undefined, undefined, {cwd:dir,hasUI:false}));
 			assert.equal(r.isError, true);
@@ -263,7 +263,7 @@ setInterval(()=>{},1000);
 			assert.equal(result.usage.turns, 1);
 			assert.equal(result.usage.input, 3);
 			assert.equal(result.usage.output, 5);
-		} finally { process.argv[1] = previous; }
+		} finally { process.env.PI_SUBAGENT_CLI = previous ?? ""; }
 	});
 }
 
@@ -276,7 +276,7 @@ for (const message of results) emit({type:'message_end',message});
 emit({type:'turn_end',toolResults:results});
 for(let i=0;i<2;i++) emit({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'正常完成'}],usage:{input:3,output:5},stopReason:'stop'}});
 `);
-	const previous = process.argv[1]; process.argv[1] = script;
+	const previous = process.env.PI_SUBAGENT_CLI; process.env.PI_SUBAGENT_CLI = script;
 	try {
 		const r = await withHostTrust('true', () => tool.execute('id', {...params,confirmProjectAgents:false}, undefined, undefined, {cwd:dir,hasUI:false}));
 		assert.notEqual(r.isError, true);
@@ -289,5 +289,5 @@ for(let i=0;i<2;i++) emit({type:'message_end',message:{role:'assistant',content:
 		assert.equal(result.usage.turns, 2);
 		assert.equal(result.usage.input, 6);
 		assert.equal(result.usage.output, 10);
-	} finally { process.argv[1] = previous; }
+	} finally { process.env.PI_SUBAGENT_CLI = previous ?? ""; }
 });
