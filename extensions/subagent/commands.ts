@@ -21,7 +21,7 @@ export function registerDoctorCommand(pi: ExtensionAPI): void {
 		handler: async (_args, ctx) => {
 			const discovery = discoverAgents(ctx.cwd, "both");
 			const toolNames = new Set((pi.getAllTools?.() ?? []).map((tool) => tool.name));
-			const issues = lintAgents(discovery.agents, toolNames);
+			const issues = lintAgents(discovery.agents, toolNames, ctx.cwd);
 			const budget = resolveBudget();
 			const modelScope = resolveModelScope(
 				process.env,

@@ -19,6 +19,7 @@ import { readGitStatus } from "./git-status.js";
 import { getFinalOutput, hasTextOutput } from "./message-output.js";
 import { loadOutputSchema, validateAgainstSchema } from "./output-schema.js";
 import { resolvePiCliPath } from "./pi-cli.js";
+import { resolveAgentSkills } from "./skill-paths.js";
 import { getWriteLock } from "./write-lock.js";
 import { runAcceptance, type AcceptanceExec } from "./acceptance.js";
 import type { ResolvedModelConfig } from "./model-config.js";
@@ -123,6 +124,10 @@ function toolArguments(agent: AgentConfig, requestedCodemode?: boolean): string[
 
 async function buildArgs(input: LiveInput): Promise<{ args: string[]; tempDir: string; tempPromptPath: string }> {
 	const { agent, cwd, modelConfig } = input;
+	const resolvedSkills = resolveAgentSkills(agent.skills, cwd);
+	if (resolvedSkills.missing.length > 0) {
+		throw new Error(`找不到技能：${resolvedSkills.missing.join(", ")}。检查 .pi/skills、.agents/skills 或用户 skills 目录；也可以改用路径。`);
+	}
 	const args: string[] = [
 		"--session-id",
 		input.session.id,
@@ -131,8 +136,8 @@ async function buildArgs(input: LiveInput): Promise<{ args: string[]; tempDir: s
 	];
 	if (agent.skills !== "inherit") {
 		args.push("--no-skills");
-		for (const skill of Array.isArray(agent.skills) ? agent.skills : []) {
-			args.push("--skill", path.resolve(cwd, skill));
+		for (const skill of resolvedSkills.paths) {
+			args.push("--skill", skill);
 		}
 	}
 	args.push("--no-prompt-templates");

@@ -1,4 +1,5 @@
 import type { AgentConfig } from "./agents.js";
+import { resolveAgentSkills } from "./skill-paths.js";
 
 /** 只在后台 job 子进程中注册的工具；父会话的 getAllTools 看不到。 */
 const BACKGROUND_ONLY_TOOLS = new Set([
@@ -19,10 +20,16 @@ export interface AgentLintIssue {
 export function lintAgents(
 	agents: readonly AgentConfig[],
 	toolNames?: ReadonlySet<string>,
+	cwd?: string,
 ): AgentLintIssue[] {
 	const issues: AgentLintIssue[] = [];
 	const names = new Set(agents.map((agent) => agent.name));
 	for (const agent of agents) {
+		if (cwd && Array.isArray(agent.skills)) {
+			for (const skill of resolveAgentSkills(agent.skills, cwd).missing) {
+				issues.push({ agent: agent.name, message: `找不到技能：${skill}` });
+			}
+		}
 		if (agent.allowedSubagents) {
 			for (const allowed of agent.allowedSubagents) {
 				if (!names.has(allowed)) {

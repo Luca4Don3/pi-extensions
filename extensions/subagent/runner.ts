@@ -22,6 +22,7 @@ import { getFinalOutput, hasTextOutput } from "./message-output.js";
 import { LineBuffer, MessageBuffer, TailBuffer, ToolIdBuffer } from "./output-buffer.js";
 import { waitForProcess } from "./process-lifecycle.js";
 import { resolvePiInvocation } from "./pi-cli.js";
+import { resolveAgentSkills } from "./skill-paths.js";
 import { describeSpawnFailure } from "./spawn-failure.js";
 import { accumulateUsage, buildUsageRecord, createUsageStats } from "./usage.js";
 import type { ResolvedModelConfig } from "./model-config.js";
@@ -140,17 +141,32 @@ async function runSingleAgentUnqueued(
 		Math.min(MAX_TIMEOUT_MS, Math.floor(controls.timeoutMs ?? agent.timeoutMs ?? DEFAULT_TIMEOUT_MS)),
 	);
 
+	const resolvedSkills = resolveAgentSkills(agent.skills, defaultCwd);
+	if (resolvedSkills.missing.length > 0) {
+		return {
+			agent: agentName,
+			agentSource: agent.source,
+			task,
+			exitCode: 1,
+			messages: [],
+			stderr: `找不到技能：${resolvedSkills.missing.join(", ")}。检查 .pi/skills、.agents/skills 或用户 skills 目录；也可以改用路径。`,
+			usage: createUsageStats(),
+			failureKind: "runtime",
+			step,
+		};
+	}
+
 	const args: string[] = ["--mode", "json", "-p"];
 	if (controls.session) {
 		args.push("--session-id", controls.session.id, "--session-dir", controls.session.dir);
 	} else {
 		args.push("--no-session");
 	}
-	// 子代理默认不加载技能；inherit 加载宿主发现，路径数组显式预加载。
+	// 子代理默认不加载技能；inherit 加载宿主发现，数组按名称/路径解析后显式预加载。
 	if (agent.skills !== "inherit") {
 		args.push("--no-skills");
-		for (const skill of Array.isArray(agent.skills) ? agent.skills : []) {
-			args.push("--skill", path.resolve(defaultCwd, skill));
+		for (const skill of resolvedSkills.paths) {
+			args.push("--skill", skill);
 		}
 	}
 	args.push("--no-prompt-templates");
