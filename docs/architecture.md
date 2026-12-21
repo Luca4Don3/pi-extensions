@@ -32,6 +32,7 @@ pi 工具调用
 | `env.ts` | 深度、白名单、信任环境变量 |
 | `pi-cli.ts` | Pi 入口识别、子进程命令与 live CLI 解析 |
 | `skill-paths.ts` | 技能名称/路径解析与 fail-closed 校验 |
+| `handback.ts` | handback 参数校验、消息提取与完成契约提示 |
 | `limiter.ts` | 共享池与 per-agent 并发池 |
 | `write-lock.ts` | 进程内 + 跨进程写锁 |
 | `worktree.ts` | opt-in git worktree 隔离 |
@@ -61,7 +62,7 @@ pi 工具调用
 **只能由宿主或 agent 文件决定**（内置角色可被同名 user/project 覆盖）：
 
 - `verify`、`verifyTimeoutMs`：验收命令（项目 agent 受信任确认保护）
-- `writes`、`worktree`、`codemode`、`forkTurns`、`maxConcurrency`、`tools`、`unsetEnv`、`inheritContextFiles`、`skills`、`extensions`、`output`、`allowed_subagents`
+- `writes`、`worktree`、`codemode`、`forkTurns`、`maxConcurrency`、`tools`、`unsetEnv`、`inheritContextFiles`、`skills`、`extensions`、`handback`、`output`、`allowed_subagents`
 - 环境变量：trust、并发、嵌套深度、模型作用域、成本/token 预算、审计开关、artifact 目录
 
 `acceptance: false` 是模型可控参数，但只有宿主设置 `PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE=true` 时才生效。

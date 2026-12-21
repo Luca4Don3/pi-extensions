@@ -2,8 +2,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { Text } from "@earendil-works/pi-tui";
 import type { AgentScope } from "./agents.js";
 import { COLLAPSED_ITEM_COUNT } from "./constants.js";
-import { formatToolCall, getDisplayItems, type DisplayItem } from "./format.js";
-import { getFinalOutput } from "./message-output.js";
+import { formatToolCall, getDisplayItems, resultOutput, type DisplayItem } from "./format.js";
 import { asAgentScope } from "./params.js";
 import { isFailedResult, type SubagentDetails } from "./types.js";
 import { aggregateUsage, formatUsageStats } from "./usage.js";
@@ -98,7 +97,7 @@ export function renderResult(
 				const isError = isFailedResult(r);
 				const icon = isError ? theme.fg("error", "✗") : theme.fg("success", "✓");
 				const displayItems = getDisplayItems(r.messages);
-				const finalOutput = getFinalOutput(r.messages);
+				const finalOutput = resultOutput(r);
 
 				if (expanded) {
 					let text = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}`;
@@ -159,7 +158,7 @@ export function renderResult(
 					for (const r of details.results) {
 						const rIcon = !isFailedResult(r) ? theme.fg("success", "✓") : theme.fg("error", "✗");
 						const displayItems = getDisplayItems(r.messages);
-						const finalOutput = getFinalOutput(r.messages);
+						const finalOutput = resultOutput(r);
 
 						text += `\n${theme.fg("muted", `\n─── Step ${r.step}: `) + theme.fg("accent", r.agent)} ${rIcon}`;
 						text += `\n${theme.fg("muted", "任务: ")}${theme.fg("dim", r.task)}`;
@@ -235,7 +234,7 @@ export function renderResult(
 					for (const r of details.results) {
 						const rIcon = !isFailedResult(r) ? theme.fg("success", "✓") : theme.fg("error", "✗");
 						const displayItems = getDisplayItems(r.messages);
-						const finalOutput = getFinalOutput(r.messages);
+						const finalOutput = resultOutput(r);
 
 						text += `\n${theme.fg("muted", `\n─── `) + theme.fg("accent", r.agent)} ${rIcon}`;
 						text += `\n${theme.fg("muted", "任务: ")}${theme.fg("dim", r.task)}`;

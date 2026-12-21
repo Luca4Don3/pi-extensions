@@ -14,6 +14,7 @@ import {
 	parseStructuredOutput,
 } from "./format.js";
 import { buildChildEnvironment, readSubagentDepth } from "./env.js";
+import { HANDBACK_TOOL, buildHandbackPolicy, extractHandback } from "./handback.js";
 import { readDefaultReads } from "./default-reads.js";
 import { readGitStatus } from "./git-status.js";
 import { loadOutputSchema, validateAgainstSchema } from "./output-schema.js";
@@ -141,6 +142,32 @@ async function runSingleAgentUnqueued(
 		Math.min(MAX_TIMEOUT_MS, Math.floor(controls.timeoutMs ?? agent.timeoutMs ?? DEFAULT_TIMEOUT_MS)),
 	);
 
+	if (agent.handback) {
+		const denied = new Set((agent.disallowedTools ?? []).map((tool) => tool.trim()));
+		const reason =
+			agent.extensions === "none"
+				? "handback 需要加载扩展，但 agent 配置了 extensions: none。"
+				: agent.tools !== undefined && agent.tools.length === 0
+					? "handback 需要工具，但 agent 配置了 tools: none。"
+					: denied.has(HANDBACK_TOOL)
+						? "handback 被 disallowedTools 禁用。"
+						: undefined;
+		if (reason) {
+			return {
+				agent: agentName,
+				agentSource: agent.source,
+				task,
+				exitCode: 1,
+				messages: [],
+				stderr: reason,
+				errorMessage: reason,
+				usage: createUsageStats(),
+				failureKind: "runtime",
+				step,
+			};
+		}
+	}
+
 	const resolvedSkills = resolveAgentSkills(agent.skills, defaultCwd);
 	if (resolvedSkills.missing.length > 0) {
 		return {
@@ -207,6 +234,14 @@ async function runSingleAgentUnqueued(
 		) {
 			tools = [...tools, "contact_supervisor"];
 		}
+		if (
+			agent.handback &&
+			agent.extensions !== "none" &&
+			!deniedTools.has("handback") &&
+			!tools.includes("handback")
+		) {
+			tools = [...tools, "handback"];
+		}
 		if (tools.length > 0) args.push("--tools", tools.join(","));
 		else args.push("--no-tools");
 	} else if (agent.tools) {
@@ -214,7 +249,10 @@ async function runSingleAgentUnqueued(
 		args.push("--no-tools");
 	} else {
 		for (const tool of deniedTools) excludeTools.add(tool);
-		if (codemodeEnabled) args.push("--tools", "+codemode");
+		const addTools: string[] = [];
+		if (codemodeEnabled) addTools.push("codemode");
+		if (agent.handback && agent.extensions !== "none" && !deniedTools.has("handback")) addTools.push("handback");
+		if (addTools.length > 0) args.push("--tools", addTools.map((tool) => `+${tool}`).join(","));
 	}
 	if (!codemodeEnabled) excludeTools.add("codemode");
 	// 未启用时强制移除，覆盖 settings 的 +codemode；MCP 自动激活不受 CLI exclude 控制。
@@ -303,6 +341,7 @@ async function runSingleAgentUnqueued(
 			gitStatus ? `## Git status\n\n\`\`\`\n${gitStatus}\n\`\`\`` : undefined,
 			controls.parentContext,
 			buildSubagentOutputPolicy(maxOutputChars),
+			agent.handback ? buildHandbackPolicy() : undefined,
 		]
 			.filter(Boolean)
 			.join("\n\n");
@@ -578,11 +617,31 @@ async function runSingleAgentUnqueued(
 			currentResult.failureKind = "spawn";
 			throw new Error(`子 agent 进程启动失败：${currentResult.spawnError}`);
 		}
+		// handback 完成契约：成功退出时必须提交结构化结果。
+		if (
+			agent.handback &&
+			currentResult.exitCode === 0 &&
+			currentResult.failureKind === undefined
+		) {
+			const extracted = extractHandback(currentResult.messages);
+			if (extracted === undefined) {
+				currentResult.stopReason = "handback";
+				currentResult.failureKind = "handback";
+				currentResult.errorMessage = "子代理未调用 handback；完成契约要求提交结构化结果。";
+			} else if (!extracted.ok) {
+				currentResult.stopReason = "handback";
+				currentResult.failureKind = "handback";
+				currentResult.errorMessage = `handback 参数非法：${extracted.error}`;
+			} else {
+				currentResult.handback = extracted.value;
+			}
+		}
 		// 成功退出但没有任何文本：视为失败，避免空回答被当成已完成。
 		// 已有失败分类（如 model）时保留原分类，不降级为空回答。
 		if (
 			currentResult.exitCode === 0 &&
 			currentResult.failureKind === undefined &&
+			!currentResult.handback &&
 			!hasTextOutput(currentResult.messages)
 		) {
 			currentResult.stopReason = "empty";
@@ -593,8 +652,7 @@ async function runSingleAgentUnqueued(
 		if (
 			agent.output === "json" &&
 			currentResult.exitCode === 0 &&
-			currentResult.failureKind === undefined &&
-			hasTextOutput(currentResult.messages)
+			currentResult.failureKind === undefined
 		) {
 			let parsed: unknown;
 			try {

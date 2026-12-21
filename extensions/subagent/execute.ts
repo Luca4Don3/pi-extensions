@@ -17,6 +17,7 @@ import {
 	compactText,
 	formatAvailableAgents,
 	formatDuration,
+	resultOutput,
 	withArtifactNote,
 	withWorktreeNote,
 } from "./format.js";
@@ -692,7 +693,7 @@ export async function executeSubagent(
 					onStopped: () => markBackgroundCancelled(job),
 					onResult: async (result: SingleResult) => {
 						addUsage(spent, result.usage);
-						const output = getFinalOutput(result.messages);
+						const output = resultOutput(result);
 						if (sessionId && shouldPersistOutput(output)) {
 							try {
 								const artifact = await writeArtifact({
@@ -952,16 +953,16 @@ export async function executeSubagent(
 							isError: true,
 						};
 					}
-					previousOutput = compactText(getFinalOutput(result.messages), getAgentPreviousLimit(step.agent), "previous step output");
+					previousOutput = compactText(resultOutput(result), getAgentPreviousLimit(step.agent), "previous step output");
 					if (step.id) {
 						stepOutputs.set(
 							step.id.trim(),
-							compactText(getFinalOutput(result.messages), getAgentPreviousLimit(step.agent), "step output"),
+							compactText(resultOutput(result), getAgentPreviousLimit(step.agent), "step output"),
 						);
 					}
 				}
 				const lastResult = results[results.length - 1];
-				const finalOutput = compactText(getFinalOutput(lastResult.messages), getResultOutputLimit(lastResult), "subagent output");
+				const finalOutput = compactText(resultOutput(lastResult), getResultOutputLimit(lastResult), "subagent output");
 				return {
 					content: [{ type: "text", text: withWorktreeNote(withArtifactNote(finalOutput || "(无输出)", lastResult), lastResult) }],
 					details: makeDetails("chain")(results),
@@ -1078,7 +1079,7 @@ export async function executeSubagent(
 				const succeeded = (r: SingleResult) => !isFailedResult(r);
 				const successCount = results.filter(succeeded).length;
 				const summaries = results.map((r) => {
-					const output = getFinalOutput(r.messages);
+					const output = resultOutput(r);
 					const preview = output.slice(0, 100) + (output.length > 100 ? "..." : "");
 					const kind = r.failureKind || r.stopReason || "error";
 					const branch = r.worktree?.branch ? ` → ${r.worktree.branch}` : "";
@@ -1132,7 +1133,7 @@ export async function executeSubagent(
 						isError: true,
 					};
 				}
-				const finalOutput = compactText(getFinalOutput(result.messages), getResultOutputLimit(result), "subagent output");
+				const finalOutput = compactText(resultOutput(result), getResultOutputLimit(result), "subagent output");
 				return {
 					content: [{ type: "text", text: withWorktreeNote(withArtifactNote(finalOutput || "(no output)", result), result) }],
 					details: makeDetails("single")([result]),

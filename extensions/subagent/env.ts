@@ -1,5 +1,6 @@
 /** 嵌套深度与白名单环境变量。 */
 export const DEPTH_ENV = "PI_SUBAGENT_DEPTH";
+export const HANDBACK_ENV = "PI_SUBAGENT_HANDBACK";
 export const MAX_DEPTH_ENV = "PI_SUBAGENT_MAX_DEPTH";
 export const ALLOWED_AGENTS_ENV = "PI_SUBAGENT_ALLOWED_AGENTS";
 export const SKIP_ACCEPTANCE_ENV = "PI_SUBAGENT_ALLOW_SKIP_ACCEPTANCE";
@@ -35,7 +36,7 @@ export function readAllowedAgents(env: NodeJS.ProcessEnv = process.env): string[
 
 /** 构造子进程环境：深度 +1，并把本 agent 的白名单传给下一层。 */
 export function buildChildEnvironment(
-	agent: { allowedSubagents?: string[]; unsetEnv?: string[] },
+	agent: { allowedSubagents?: string[]; unsetEnv?: string[]; handback?: boolean },
 	depth: number,
 	base: NodeJS.ProcessEnv = process.env,
 	jobId?: string,
@@ -47,6 +48,9 @@ export function buildChildEnvironment(
 	// subagent-message/inbox/contact_supervisor，并把消息写进父 job 的邮箱。
 	delete env[JOB_ID_ENV];
 	delete env.PI_SUBAGENT_SUPERVISOR_DISABLED;
+	// handback 由当前层 agent 决定，不能被父层或 unsetEnv 继承/移除。
+	delete env[HANDBACK_ENV];
+	if (agent.handback) env[HANDBACK_ENV] = "1";
 	env[DEPTH_ENV] = String(depth + 1);
 	// 空字符串表示下一层不受白名单限制，避免继承上一层无关的名单。
 	env[ALLOWED_AGENTS_ENV] = agent.allowedSubagents?.join(",") ?? "";

@@ -140,8 +140,13 @@ export function formatToolCall(
 	}
 }
 
+/** 父代理优先看到的文本：handback.summary 优先于 assistant 最后一条文本。 */
+export function resultOutput(result: SingleResult): string {
+	return result.handback?.summary || getFinalOutput(result.messages);
+}
+
 export function compactResultForDetails(result: SingleResult, maxChars: number): SingleResult {
-	const output = compactText(getFinalOutput(result.messages), maxChars, "subagent output");
+	const output = compactText(resultOutput(result), maxChars, "subagent output");
 	return {
 		...result,
 		task: compactText(result.task, 800, "task"),

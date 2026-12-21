@@ -5,6 +5,16 @@ import type { AcceptanceExec, AcceptanceResult } from "./acceptance.js";
 import type { SubagentUsageRecord, UsageStats } from "./usage.js";
 import type { WorktreeInfo } from "./worktree.js";
 
+export type HandbackStatus = "done" | "partial" | "blocked";
+
+/** 子代理通过 `handback` 工具提交的结构化完成信号。 */
+export interface HandbackResult {
+	summary: string;
+	status: HandbackStatus;
+	artifacts?: string[];
+	next?: string;
+}
+
 export interface SingleResult {
 	agent: string;
 	agentSource: "builtin" | "user" | "project" | "unknown";
@@ -30,6 +40,8 @@ export interface SingleResult {
 	artifactTruncated?: boolean;
 	/** output: json 校验通过后的解析结果。 */
 	structuredOutput?: unknown;
+	/** handback: true 时子代理提交的完成信号。 */
+	handback?: HandbackResult;
 	/** agent 声明的验收命令结果；未声明时为空。 */
 	acceptance?: AcceptanceResult;
 	/** worktree 模式的分支与合并信息。 */
@@ -61,6 +73,7 @@ export type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => vo
  * - budget：单次调用的成本/用量预算已耗尽
  * - schema：agent 要求 JSON 输出但解析失败
  * - turns：超过最大 assistant 轮次
+ * - handback：agent 要求 handback 但子代理未提交或参数非法
  */
 export type FailureKind =
 	| "spawn"
@@ -73,7 +86,8 @@ export type FailureKind =
 	| "acceptance"
 	| "budget"
 	| "schema"
-	| "turns";
+	| "turns"
+	| "handback";
 
 /** Pi 1.8.0+ 的用量上报入口；旧版宿主没有 `pi.appendUsage`，不会提供回调。 */
 export type RecordUsage = (record: SubagentUsageRecord) => void;
@@ -120,6 +134,7 @@ export function isFailedResult(result: SingleResult): boolean {
 		result.stopReason === "acceptance" ||
 		result.stopReason === "budget" ||
 		result.stopReason === "schema" ||
-		result.stopReason === "turns"
+		result.stopReason === "turns" ||
+		result.stopReason === "handback"
 	);
 }

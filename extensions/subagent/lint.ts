@@ -30,6 +30,19 @@ export function lintAgents(
 				issues.push({ agent: agent.name, message: `找不到技能：${skill}` });
 			}
 		}
+		if (agent.handback) {
+			if (agent.extensions === "none") {
+				issues.push({ agent: agent.name, message: "handback 需要加载扩展，但 extensions: none 会让 handback 工具不可用。" });
+			}
+			if (agent.tools !== undefined && agent.tools.length === 0) {
+				issues.push({ agent: agent.name, message: "handback 需要工具，但 tools: none 会让 handback 工具不可用。" });
+			}
+			if (agent.disallowedTools?.includes("handback")) {
+				issues.push({ agent: agent.name, message: "handback 被 disallowedTools 禁用。" });
+			}
+		} else if (agent.tools?.includes("handback")) {
+			issues.push({ agent: agent.name, message: "tools 含 handback，但未设置 handback: true，子代理不会注册该工具。" });
+		}
 		if (agent.allowedSubagents) {
 			for (const allowed of agent.allowedSubagents) {
 				if (!names.has(allowed)) {
