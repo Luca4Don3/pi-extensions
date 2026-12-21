@@ -449,7 +449,7 @@ agent frontmatter 字段见下一节。
 | `verifyTimeoutMs` | 可选；验收命令超时毫秒数，默认 5 分钟，最大 15 分钟 |
 | `unsetEnv` | 可选，逗号分隔；仅从子代理进程环境移除，不影响 `verify` 命令 |
 | `inheritContextFiles` | 可选；`false` 时不加载项目/全局 `AGENTS.md` |
-| `skills` | 可选；`inherit` 继承宿主技能；数组预加载指定技能路径（相对 cwd），默认不加载 |
+| `skills` | 可选；`inherit` 继承宿主技能；数组元素可以是技能名称（在项目/用户 skills 目录查找）或路径（相对 cwd）；默认不加载，找不到时启动前拒绝 |
 | `extensions` | 可选；`none` 禁用扩展（与 `tools` 含 `subagent` 冲突时忽略） |
 | `model` | 可选；该 agent 的默认模型，`inherit` 表示父会话模型；调用参数可覆盖 |
 | `timeoutMs` | 可选；该 agent 的默认运行超时，调用参数可覆盖 |
@@ -479,7 +479,7 @@ agent frontmatter 字段见下一节。
 
 未启用时，runner 会传 `--exclude-tools codemode`，覆盖 `settings.json` 的 `+codemode`。**MCP 是例外**：Pi 的 MCP 扩展在连接使用 `codemode` exposure 的服务器时会自行激活 codemode，`--exclude-tools` 无法阻止；要严格关闭，需要在 `mcp.json` 设置 `"autoEnableCodemode": false`，或在该子代理禁用 MCP。`tools: none` 优先于 `codemode: true`，没有工具时不会启用 codemode。建议按最小权限声明：只读用 `read, grep, find, ls`；需要跑测试再加 `bash`；只有需要改文件的角色才给 `edit, write`。`bash` 仍可执行任意命令，权限边界要靠角色和任务约束。
 
-资源继承：子进程默认读取项目/全局 `AGENTS.md`、加载宿主扩展，但不加载技能。可按 agent 调整：`inheritContextFiles: false` 隔离写给主代理的项目规则，适合纯侦查/分类；`skills: inherit` 让研究型 agent 使用宿主技能；`skills: [path/to/skill]` 显式预加载指定技能路径（与 `--no-skills` 一起使用，显式路径仍会加载）；`extensions: none` 减少启动开销与工具面，但 `tools` 含 `subagent` 时会忽略（否则嵌套不可用）；未声明 `tools` 时仍会禁用扩展，嵌套不可用。
+资源继承：子进程默认读取项目/全局 `AGENTS.md`、加载宿主扩展，但不加载技能。可按 agent 调整：`inheritContextFiles: false` 隔离写给主代理的项目规则，适合纯侦查/分类；`skills: inherit` 让研究型 agent 使用宿主技能；`skills: [pdf-tools]` 按名称解析（项目 `.pi/skills`、`.agents/skills` 与用户 skills 目录，递归匹配目录名或 SKILL.md 的 `name`），`skills: [path/to/skill]` 也支持路径（相对 cwd）；找不到时启动前拒绝（与 `--no-skills` 一起使用，显式路径仍会加载）；`extensions: none` 减少启动开销与工具面，但 `tools` 含 `subagent` 时会忽略（否则嵌套不可用）；未声明 `tools` 时仍会禁用扩展，嵌套不可用。
 
 插件内置一组最小角色，作为最低优先级默认值；用户或项目同名定义会覆盖它们。内置定义位于 `extensions/subagent/agents/`，安装后即可使用，无需复制。
 
@@ -651,7 +651,7 @@ inputClassifier:
 | --- | --- | --- |
 | [OpenCode](https://opencode.ai/docs/agents/) | 后台子代理、`sessionID` 语义、`taskId` 续聊、完成通知、排队/live steer、写锁/verify | 父/子会话实时合流 |
 | [Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents) | `forkTurns` 上下文边界、并发池、嵌套深度、`allowed_subagents`、root/depth/path 线程图、双向 mailbox、`wait_agent`/interrupt | 完整可恢复线程树、可读昵称、跨父进程消息总线 |
-| [Claude Code](https://code.claude.com/docs/en/sub-agents) | markdown agent 定义、独立上下文、per-agent 工具/模型、fork 全量上下文、`disallowedTools`、git 状态快照 | agent teams / SendMessage、sibling roster、`SubagentHandback`、named skills 预加载 |
+| [Claude Code](https://code.claude.com/docs/en/sub-agents) | markdown agent 定义、独立上下文、per-agent 工具/模型、fork 全量上下文、`disallowedTools`、git 状态快照、named skills 预加载 | agent teams / SendMessage、sibling roster、`SubagentHandback` |
 | [Roo Code Boomerang](https://roocodeinc.github.io/Roo-Code/features/boomerang-tasks/) | 隔离 subtask、按角色委派、只回摘要、并行调查 | 任务栈/层级 UI、显式完成信号、逐 subtask 审批、orchestrator-only 无工具边界 |
 | [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/handoffs/) | 持久 session、`taskId` 恢复、`outputSchema`、HITL 审批、分类器 tripwire | handoff input filter、`RunState` 状态机 |
 | [Cursor Cloud Agents](https://cursor.com/docs/cloud-agents) | background job、worktree 隔离 | 云端独立 VM、跨仓库 workspace、长期运行与远程环境 |
@@ -664,7 +664,7 @@ inputClassifier:
 1. **运行中任务控制**：已支持 `interrupt`、排队 `send`、live RPC `steer`、写任务锁和 verify；状态流/父会话合流仍是下一步。
 2. **任务层级与完成契约**：`parentJobId`、任务栈、显式 `handback`/完成信号，让父 Agent 能稳定恢复和导航。
 3. **输入护栏**：在 spawn 前做输入校验/tripwire，而不是只校验输出；OpenAI Agents SDK 的 guardrail 模型值得借鉴。
-4. **更细的工具策略**：named skills 预加载、agent teams 的工具继承与通信。
+4. **更细的工具策略**：named skills 预加载已支持（按名称或路径）；agent teams 的工具继承与通信仍是下一步。
 5. **云端隔离**：Cursor 的 cloud agents 使用独立环境；当前 worktree 只解决本地并发，不解决远程长任务。
 
 ### Codemode 决策

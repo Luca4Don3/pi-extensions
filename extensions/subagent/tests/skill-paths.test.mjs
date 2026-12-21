@@ -1,0 +1,82 @@
+/**
+ * 技能路径解析：名称、frontmatter name、路径与 fail-closed 行为。
+ */
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { join, resolve } from "node:path";
+import test, { after } from "node:test";
+import { createJiti } from "jiti";
+
+const jiti = createJiti(import.meta.url);
+const { resolveAgentSkills, skillRoots } = await jiti.import(
+	new URL("../skill-paths.ts", import.meta.url).pathname,
+);
+
+fs.mkdirSync(resolve(".temp"), { recursive: true });
+const root = fs.mkdtempSync(join(resolve(".temp"), "subagent-skills-"));
+const cwd = join(root, "project");
+const projectSkills = join(cwd, ".pi", "skills");
+const userSkills = join(root, "user-skills");
+
+function writeSkill(dir, name, frontmatterName = name) {
+	fs.mkdirSync(dir, { recursive: true });
+	fs.writeFileSync(join(dir, "SKILL.md"), `---\nname: ${frontmatterName}\ndescription: fixture\n---\n`);
+}
+
+writeSkill(join(projectSkills, "pdf-tools"), "pdf-tools");
+writeSkill(join(projectSkills, "nested", "deep"), "deep", "deep-skill");
+writeSkill(join(userSkills, "team-skill"), "team-skill");
+fs.writeFileSync(join(userSkills, "quick.md"), "---\nname: quick\ndescription: quick fixture\n---\n");
+writeSkill(join(cwd, "skills", "custom"), "custom");
+fs.mkdirSync(join(cwd, "skills", "not-a-skill"), { recursive: true });
+
+const roots = [projectSkills, userSkills];
+
+after(() => {
+	fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("按名称解析项目技能目录", () => {
+	assert.deepEqual(resolveAgentSkills(["pdf-tools"], cwd, roots).paths, [join(projectSkills, "pdf-tools")]);
+});
+
+test("递归扫描并匹配 SKILL.md frontmatter 的 name", () => {
+	const result = resolveAgentSkills(["deep-skill"], cwd, roots);
+	assert.deepEqual(result.paths, [join(projectSkills, "nested", "deep")]);
+	assert.deepEqual(result.missing, []);
+});
+
+test("用户技能根与独立 markdown 技能", () => {
+	assert.deepEqual(resolveAgentSkills(["team-skill"], cwd, roots).paths, [join(userSkills, "team-skill")]);
+	assert.deepEqual(resolveAgentSkills(["quick"], cwd, roots).paths, [join(userSkills, "quick.md")]);
+});
+
+test("路径形式相对 cwd 或绝对路径", () => {
+	assert.deepEqual(resolveAgentSkills(["skills/custom"], cwd, roots).paths, [join(cwd, "skills", "custom")]);
+	assert.deepEqual(resolveAgentSkills([join(cwd, "skills", "custom")], cwd, roots).paths, [
+		join(cwd, "skills", "custom"),
+	]);
+});
+
+test("找不到的技能与缺少 SKILL.md 的目录进入 missing", () => {
+	const result = resolveAgentSkills(["missing", "skills/not-a-skill"], cwd, roots);
+	assert.deepEqual(result.paths, []);
+	assert.deepEqual(result.missing, ["missing", "skills/not-a-skill"]);
+});
+
+test("重复的技能路径去重", () => {
+	const result = resolveAgentSkills(["pdf-tools", "pdf-tools", "skills/custom"], cwd, roots);
+	assert.deepEqual(result.paths, [join(projectSkills, "pdf-tools"), join(cwd, "skills", "custom")]);
+});
+
+test("inherit 与未声明都不做解析", () => {
+	assert.deepEqual(resolveAgentSkills("inherit", cwd, roots), { paths: [], missing: [] });
+	assert.deepEqual(resolveAgentSkills(undefined, cwd, roots), { paths: [], missing: [] });
+});
+
+test("skillRoots 默认包含项目技能目录", () => {
+	const defaults = skillRoots(cwd);
+	assert.ok(defaults.includes(resolve(cwd, ".pi", "skills")));
+	assert.ok(defaults.includes(resolve(cwd, ".agents", "skills")));
+});

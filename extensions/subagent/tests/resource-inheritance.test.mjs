@@ -20,6 +20,14 @@ fs.mkdirSync(resolve(".temp"), { recursive: true });
 const dir = fs.mkdtempSync(join(resolve(".temp"), "subagent-resources-"));
 const agentsDir = join(dir, ".pi", "agents");
 fs.mkdirSync(agentsDir, { recursive: true });
+const skillsDir = join(dir, "skills");
+for (const skillName of ["foo", "bar"]) {
+	fs.mkdirSync(join(skillsDir, skillName), { recursive: true });
+	fs.writeFileSync(join(skillsDir, skillName, "SKILL.md"), `---\nname: ${skillName}\ndescription: ${skillName} fixture\n---\n`);
+}
+const projectSkills = join(dir, ".pi", "skills");
+fs.mkdirSync(join(projectSkills, "pdf-tools"), { recursive: true });
+fs.writeFileSync(join(projectSkills, "pdf-tools", "SKILL.md"), "---\nname: pdf-tools\ndescription: pdf fixture\n---\n");
 const writeAgent = (name, extra) =>
 	fs.writeFileSync(join(agentsDir, `${name}.md`), `---\nname: ${name}\ndescription: ${name} fixture\n${extra}---\nprompt\n`);
 writeAgent("minimal", "tools: read\ninheritContextFiles: false\nskills: inherit\nextensions: none\n");
@@ -28,6 +36,7 @@ writeAgent("nested", "tools: read, subagent\nextensions: none\n");
 writeAgent("fork-context", "tools: read\nforkTurns: 1\n");
 writeAgent("git-status", "tools: read\ngitStatus: true\n");
 writeAgent("named-skills", "tools: read\nskills: [skills/foo, skills/bar]\n");
+writeAgent("named-skill-by-name", "tools: read\nskills: [pdf-tools]\n");
 
 test("frontmatter 解析三种资源开关", () => {
 	const { agents } = agentsModule.discoverAgents(dir, "project");
@@ -46,6 +55,24 @@ test("extensions: none + subagent 工具产生 lint 警告", () => {
 	];
 	const issues = lintModule.lintAgents(agents, new Set(["read", "subagent"]));
 	assert.ok(issues.some((issue) => /extensions: none 与 tools 含 subagent 冲突/.test(issue.message)));
+});
+
+test("lint 报告找不到的技能", () => {
+	const issues = lintModule.lintAgents(
+		[
+			{
+				name: "missing-skill",
+				description: "d",
+				source: "user",
+				filePath: "/x",
+				systemPrompt: "",
+				skills: ["no-such-skill"],
+			},
+		],
+		undefined,
+		dir,
+	);
+	assert.ok(issues.some((issue) => issue.message.includes("找不到技能：no-such-skill")));
 });
 
 test("doctor 显示资源开关", () => {
@@ -204,6 +231,19 @@ test("skills 数组预加载指定技能路径", async () => {
 		assert.equal(skillIndexes.length, 2);
 		assert.equal(argv[skillIndexes[0] + 1], join(dir, "skills/foo"));
 		assert.equal(argv[skillIndexes[1] + 1], join(dir, "skills/bar"));
+	} finally {
+		restore();
+	}
+});
+
+test("skills 数组按名称解析项目技能目录", async () => {
+	const restore = withScript(argvScript);
+	try {
+		const r = await invoke("named-skill-by-name");
+		const argv = JSON.parse(r.details.results[0].messages[0].content[0].text);
+		const index = argv.indexOf("--skill");
+		assert.ok(index >= 0);
+		assert.equal(argv[index + 1], join(dir, ".pi", "skills", "pdf-tools"));
 	} finally {
 		restore();
 	}
