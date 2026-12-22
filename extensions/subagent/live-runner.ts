@@ -3,7 +3,7 @@
  *
  * 与默认的一次性 JSON 子进程不同，这里用 RpcClient 保持子进程存活，允许
  * 运行中 steer，或在空闲时用同一 session 继续。写任务在每一轮持有写锁；
- * verify 和 JSON 输出契约按轮执行。worktree 仍只支持普通 background。
+ * verify、JSON 输出契约与 handback 按轮执行；worktree 在 close/退出时收尾提交。
  */
 
 import * as fs from "node:fs";
@@ -61,13 +61,17 @@ export interface LiveInput {
 	onStop?: () => Promise<void>;
 }
 
+type LivePhase = "idle" | "prompting" | "postprocessing";
+
 interface LiveSession {
 	jobId: string;
 	client: RpcClient;
 	input: LiveInput;
 	callbacks: LiveCallbacks;
 	previousCount: number;
-	running: boolean;
+	phase: LivePhase;
+	/** 串行化该会话上的全部 runTurn，杜绝并发进入同一 RpcClient。 */
+	tail: Promise<void>;
 	promise: Promise<void>;
 	tempDir: string;
 	tempPromptPath: string;
@@ -78,6 +82,8 @@ interface LiveSession {
 }
 
 const sessions = new Map<string, LiveSession>();
+/** 记录在途的 stop 操作，确保 cancel 与 session_shutdown 都能真正等待 client.stop 与 worktree 收尾。 */
+const stopping = new Map<string, Promise<void>>();
 
 function writePrompt(agentName: string, prompt: string): { dir: string; filePath: string } {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagent-rpc-"));
@@ -268,7 +274,7 @@ async function applyOutputContract(input: LiveInput, result: SingleResult): Prom
 	result.structuredOutput = parsed;
 }
 
-async function applyAcceptance(input: LiveInput, result: SingleResult): Promise<void> {
+async function applyAcceptance(input: LiveInput, result: SingleResult, signal: AbortSignal): Promise<void> {
 	const command = input.verify?.trim();
 	if (
 		!command ||
@@ -276,7 +282,8 @@ async function applyAcceptance(input: LiveInput, result: SingleResult): Promise<
 		input.skipAcceptance ||
 		result.exitCode !== 0 ||
 		result.failureKind ||
-		!hasTextOutput(result.messages)
+		(!result.handback && !hasTextOutput(result.messages)) ||
+		signal.aborted
 	) {
 		return;
 	}
@@ -284,24 +291,65 @@ async function applyAcceptance(input: LiveInput, result: SingleResult): Promise<
 		command,
 		cwd: input.cwd,
 		timeoutMs: input.verifyTimeoutMs ?? 5 * 60 * 1000,
+		signal,
 		exec: input.exec,
 	});
 	result.acceptance = acceptance;
 	if (!acceptance.passed) {
 		result.failureKind = "acceptance";
 		result.stopReason = "acceptance";
-		result.errorMessage = `验收命令失败（${command}，exit ${acceptance.exitCode}）：${acceptance.output || "(无输出)"}`;
+		result.errorMessage = `验收命令失败（${command}，exit ${acceptance.exitCode}${acceptance.timedOut ? "，超时" : ""}）：${acceptance.output || "(无输出)"}`;
 	}
+}
+
+function withTimeoutAndAbort<T>(
+	promise: Promise<T>,
+	timeoutMs: number,
+	signal: AbortSignal,
+	label: string,
+): Promise<T> {
+	if (signal.aborted) return Promise.reject(new Error("Subagent was aborted"));
+	return new Promise<T>((resolve, reject) => {
+		let done = false;
+		const cleanup = () => {
+			if (done) return;
+			done = true;
+			clearTimeout(timer);
+			signal.removeEventListener("abort", onAbort);
+		};
+		const onAbort = () => {
+			cleanup();
+			reject(new Error("Subagent was aborted"));
+		};
+		const timer = setTimeout(() => {
+			cleanup();
+			reject(new Error(`Timeout waiting for ${label} after ${timeoutMs}ms`));
+		}, timeoutMs);
+		signal.addEventListener("abort", onAbort, { once: true });
+		promise.then(
+			(value) => {
+				cleanup();
+				resolve(value);
+			},
+			(error) => {
+				cleanup();
+				reject(error);
+			},
+		);
+	});
 }
 
 function createIdleWaiter(
 	client: RpcClient,
 	signal: AbortSignal,
 	timeoutMs: number,
-): { promise: Promise<void>; cancel: () => void } {
-	if (signal.aborted) return { promise: Promise.resolve(), cancel: () => {} };
+	maxTurns?: number,
+): { promise: Promise<void>; cancel: () => void; turnsExceeded: () => boolean } {
+	if (signal.aborted) return { promise: Promise.resolve(), cancel: () => {}, turnsExceeded: () => false };
 	let settled = false;
 	let cleanup = () => {};
+	let assistantTurns = 0;
+	let exceeded = false;
 	const promise = new Promise<void>((resolve, reject) => {
 		let unsubscribe: (() => void) | undefined;
 		cleanup = () => {
@@ -322,36 +370,78 @@ function createIdleWaiter(
 			timeoutMs,
 		);
 		unsubscribe = client.onEvent((event) => {
+			if (event.type === "message_end") {
+				const msg = (event as { message?: { role?: string; stopReason?: string } }).message;
+				if (msg?.role === "assistant") {
+					assistantTurns++;
+					if (
+						maxTurns &&
+						!exceeded &&
+						(assistantTurns > maxTurns || (assistantTurns === maxTurns && msg.stopReason === "toolUse"))
+					) {
+						exceeded = true;
+						void client.abort().catch(() => {});
+					}
+				}
+			}
 			if (event.type === "agent_settled") finish();
 		});
 		signal.addEventListener("abort", onAbort, { once: true });
 	});
-	return { promise, cancel: cleanup };
+	// 防止在 await client.prompt() 阻塞期间 idle.promise 超时拒绝导致 UnhandledPromiseRejection。
+	promise.catch(() => {});
+	return { promise, cancel: cleanup, turnsExceeded: () => exceeded };
+}
+
+function sliceTurnMessages(all: unknown[], previousCount: number, promptText: string): Message[] {
+	if (all.length >= previousCount) {
+		return all.slice(previousCount) as Message[];
+	}
+	// 会话触发 compaction 缩短了历史消息数组：回退到最后一条匹配的本轮用户提示，找不到则取全部。
+	for (let i = all.length - 1; i >= 0; i--) {
+		const msg = all[i] as { role?: unknown; content?: unknown } | undefined;
+		if (msg?.role === "user" && msg.content === promptText) {
+			return all.slice(i) as Message[];
+		}
+	}
+	return all as Message[];
 }
 
 async function runTurn(session: LiveSession, task: string): Promise<void> {
 	const { client, input, callbacks } = session;
 	if (session.stopController.signal.aborted) return;
-	session.running = true;
+	session.phase = "prompting";
 	callbacks.onRunning();
+	const promptText = `Task: ${task}`;
 	const turn = async () => {
 		if (session.stopController.signal.aborted) return;
 		// 在 prompt 发出前订阅 agent_settled，避免快响应在 await prompt 恢复前丢失事件。
-		const idle = createIdleWaiter(client, session.stopController.signal, input.timeoutMs);
+		const idle = createIdleWaiter(client, session.stopController.signal, input.timeoutMs, input.maxTurns);
 		try {
-			await client.prompt(`Task: ${task}`);
+			await withTimeoutAndAbort(client.prompt(promptText), input.timeoutMs, session.stopController.signal, "prompt");
 			await idle.promise;
 		} finally {
 			idle.cancel();
 		}
 		if (session.stopController.signal.aborted) return;
-		const all = (await client.getMessages()) as unknown[];
+		session.phase = "postprocessing";
+		const all = (await withTimeoutAndAbort(
+			client.getMessages(),
+			Math.min(input.timeoutMs, 30_000),
+			session.stopController.signal,
+			"getMessages",
+		)) as unknown[];
 		if (session.stopController.signal.aborted) return;
-		const messages = all.slice(session.previousCount) as Message[];
+		const messages = sliceTurnMessages(all, session.previousCount, promptText);
 		session.previousCount = all.length;
 		const result = makeResult(input, task, messages);
+		if (idle.turnsExceeded() && !result.failureKind) {
+			result.stopReason = "turns";
+			result.failureKind = "turns";
+			result.errorMessage = `子代理超过最大轮次 ${input.maxTurns}，已终止`;
+		}
 		await applyOutputContract(input, result);
-		await applyAcceptance(input, result);
+		await applyAcceptance(input, result, session.stopController.signal);
 		if (session.stopController.signal.aborted) return;
 		await callbacks.onResult(result);
 	};
@@ -361,49 +451,71 @@ async function runTurn(session: LiveSession, task: string): Promise<void> {
 	} catch (error) {
 		if (session.stopController.signal.aborted) return;
 		callbacks.onError(error);
-		void stopLiveSession(session.jobId);
+		await stopLiveSession(session.jobId);
 	} finally {
-		session.running = false;
+		session.phase = "idle";
+	}
+}
+
+function enqueueTurn(session: LiveSession, task: string): Promise<void> {
+	const next = session.tail
+		.catch(() => undefined)
+		.then(() => {
+			if (session.stopController.signal.aborted || !sessions.has(session.jobId)) return;
+			return runTurn(session, task);
+		});
+	session.tail = next;
+	session.promise = next;
+	session.callbacks.onPromise(next);
+	return next;
+}
+
+function cleanupTempFiles(tempPromptPath: string, tempDir: string): void {
+	try {
+		fs.unlinkSync(tempPromptPath);
+	} catch {
+		// ignore
+	}
+	try {
+		fs.rmdirSync(tempDir);
+	} catch {
+		// ignore
 	}
 }
 
 function cleanup(session: LiveSession): void {
-	try {
-		fs.unlinkSync(session.tempPromptPath);
-	} catch {
-		// ignore
-	}
-	try {
-		fs.rmdirSync(session.tempDir);
-	} catch {
-		// ignore
-	}
+	cleanupTempFiles(session.tempPromptPath, session.tempDir);
 }
 
 export async function startLiveSession(input: LiveInput, callbacks: LiveCallbacks): Promise<LiveSession> {
+	if (input.signal?.aborted) throw new Error("Subagent was aborted");
 	const { args, tempDir, tempPromptPath } = await buildArgs(input);
-	const env = buildChildEnvironment(input.agent, readSubagentDepth(), process.env, input.jobId);
-	// live 会话在当前轮结束后才回读消息，无法在轮内转发 supervisor 提问；
-	// 明确禁用，避免子代理调用后一直等待。
-	env.PI_SUBAGENT_SUPERVISOR_DISABLED = "1";
-	// 只在能确认入口属于 Pi 包时才传 cliPath；否则 RpcClient 的默认
-	// 相对路径 dist/cli.js 会以子代理 cwd 解析而失败。
-	const cliPath = resolvePiCliPath();
-	const client = new RpcClient({
-		cwd: input.cwd,
-		env: env as Record<string, string>,
-		args,
-		...(cliPath ? { cliPath } : {}),
-	});
+	let client: RpcClient | undefined;
 	try {
+		if (input.signal?.aborted) throw new Error("Subagent was aborted");
+		const env = buildChildEnvironment(input.agent, readSubagentDepth(), process.env, input.jobId);
+		// live 会话在当前轮结束后才回读消息，无法在轮内转发 supervisor 提问；
+		// 明确禁用，避免子代理调用后一直等待。
+		env.PI_SUBAGENT_SUPERVISOR_DISABLED = "1";
+		// 只在能确认入口属于 Pi 包时才传 cliPath；否则 RpcClient 的默认
+		// 相对路径 dist/cli.js 会以子代理 cwd 解析而失败。
+		const cliPath = resolvePiCliPath();
+		client = new RpcClient({
+			cwd: input.cwd,
+			env: env as Record<string, string>,
+			args,
+			...(cliPath ? { cliPath } : {}),
+		});
 		await client.start();
-	} catch (error) {
-		try {
-			fs.unlinkSync(tempPromptPath);
-			fs.rmdirSync(tempDir);
-		} catch {
-			// ignore
+		if (input.signal?.aborted) {
+			throw new Error("Subagent was aborted");
 		}
+	} catch (error) {
+		if (client) {
+			await settleBeforeStop(client.abort());
+			await settleBeforeStop(client.stop());
+		}
+		cleanupTempFiles(tempPromptPath, tempDir);
 		throw error;
 	}
 	const session: LiveSession = {
@@ -412,7 +524,8 @@ export async function startLiveSession(input: LiveInput, callbacks: LiveCallback
 		input,
 		callbacks,
 		previousCount: 0,
-		running: false,
+		phase: "idle",
+		tail: Promise.resolve(),
 		promise: Promise.resolve(),
 		tempDir,
 		tempPromptPath,
@@ -422,39 +535,26 @@ export async function startLiveSession(input: LiveInput, callbacks: LiveCallback
 		void stopLiveSession(input.jobId);
 	};
 	if (input.signal) {
-		if (input.signal.aborted) {
-			session.stopController.abort();
-		} else {
-			input.signal.addEventListener("abort", onExternalAbort, { once: true });
-			session.detachExternalSignal = () => input.signal?.removeEventListener("abort", onExternalAbort);
-		}
+		input.signal.addEventListener("abort", onExternalAbort, { once: true });
+		session.detachExternalSignal = () => input.signal?.removeEventListener("abort", onExternalAbort);
 	}
 	sessions.set(input.jobId, session);
-	session.promise = runTurn(session, input.task);
-	callbacks.onPromise(session.promise);
+	enqueueTurn(session, input.task);
 	return session;
 }
 
 export function sendLiveTask(jobId: string, task: string): "steered" | "started" | "not-live" {
 	const session = sessions.get(jobId);
 	if (!session || session.stopController.signal.aborted) return "not-live";
-	if (session.running) {
+	if (session.phase === "prompting") {
 		void session.client.steer(task).catch(() => {
 			if (session.stopController.signal.aborted || !sessions.has(jobId)) return;
-			// steer 错过运行窗口时，等当前轮收尾后再启动下一轮，避免双 runTurn 并发。
-			const next = session.promise
-				.catch(() => undefined)
-				.then(() => {
-					if (session.stopController.signal.aborted || !sessions.has(jobId)) return;
-					return runTurn(session, task);
-				});
-			session.promise = next;
-			session.callbacks.onPromise(next);
+			// steer 错过运行窗口时，通过串行队列在当前轮收尾后启动下一轮，避免双 runTurn 并发。
+			enqueueTurn(session, task);
 		});
 		return "steered";
 	}
-	session.promise = runTurn(session, task);
-	session.callbacks.onPromise(session.promise);
+	enqueueTurn(session, task);
 	return "started";
 }
 
@@ -476,20 +576,30 @@ async function settleBeforeStop(promise: Promise<unknown>): Promise<void> {
 }
 
 export async function stopLiveSession(jobId: string): Promise<void> {
+	const existing = stopping.get(jobId);
+	if (existing) return existing;
 	const session = sessions.get(jobId);
 	if (!session) return;
 	sessions.delete(jobId);
-	session.detachExternalSignal?.();
-	session.stopController.abort();
-	session.callbacks.onStopped?.();
-	await settleBeforeStop(session.client.abort());
-	await settleBeforeStop(session.client.stop());
-	cleanup(session);
-	try {
-		await inputOnStop(session);
-	} catch {
-		// worktree 收尾失败不能阻止客户端停止；调用方会保留可诊断状态。
-	}
+	const stopPromise = (async () => {
+		session.detachExternalSignal?.();
+		session.stopController.abort();
+		session.callbacks.onStopped?.();
+		await settleBeforeStop(session.client.abort());
+		await settleBeforeStop(session.client.stop());
+		// 等在途轮次（含验收命令取消）收敛后再清理工作树与临时文件，避免并发删目录。
+		await settleBeforeStop(session.tail);
+		cleanup(session);
+		try {
+			await inputOnStop(session);
+		} catch {
+			// worktree 收尾失败不能阻止客户端停止；调用方会保留可诊断状态。
+		}
+	})().finally(() => {
+		stopping.delete(jobId);
+	});
+	stopping.set(jobId, stopPromise);
+	return stopPromise;
 }
 
 async function inputOnStop(session: LiveSession): Promise<void> {
@@ -497,7 +607,11 @@ async function inputOnStop(session: LiveSession): Promise<void> {
 }
 
 export async function stopAllLiveSessions(): Promise<void> {
-	await Promise.allSettled([...sessions.keys()].map((id) => stopLiveSession(id)));
+	const tasks = [
+		...[...sessions.keys()].map((id) => stopLiveSession(id)),
+		...stopping.values(),
+	];
+	await Promise.allSettled(tasks);
 }
 
 export function isLiveSession(jobId: string): boolean {
