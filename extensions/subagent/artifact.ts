@@ -51,7 +51,7 @@ function safeSegment(value: string, fallback = "unknown"): string {
 		.replace(/^[._]+|[._]+$/g, "");
 	if (!safe) return fallback;
 	if (safe.length <= MAX_SAFE_SEGMENT_CHARS) return safe;
-	const hash = createHash("sha1").update(value).digest("hex").slice(0, 8);
+	const hash = createHash("sha256").update(value).digest("hex").slice(0, 8);
 	return `${safe.slice(0, MAX_SAFE_SEGMENT_CHARS - 9)}-${hash}`;
 }
 
