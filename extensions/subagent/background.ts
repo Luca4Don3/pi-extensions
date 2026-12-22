@@ -54,6 +54,8 @@ export interface BackgroundJob {
 	live?: boolean;
 	/** 轻量任务消息/邮箱记录。 */
 	mailbox: MailboxMessage[];
+	/** 所属 agent team 名称（可选，用于成员表注入与团队通信路由）。 */
+	team?: string;
 	/** live worktree 最终分支。 */
 	worktreeBranch?: string;
 	worktreeMergeCommand?: string;
@@ -90,6 +92,7 @@ interface StoredJob {
 	artifactPath?: string;
 	followUps?: string[];
 	live?: boolean;
+	team?: string;
 	mailbox?: MailboxMessage[];
 	worktreeBranch?: string;
 	worktreeMergeCommand?: string;
@@ -180,6 +183,7 @@ function toStored(job: BackgroundJob): StoredJob {
 		artifactPath: job.artifactPath,
 		followUps: job.followUps,
 		live: job.live,
+		team: job.team,
 		mailbox: job.mailbox,
 		worktreeBranch: job.worktreeBranch,
 		worktreeMergeCommand: job.worktreeMergeCommand,
@@ -244,6 +248,7 @@ function fromStored(stored: StoredJob, keepRunning = false): BackgroundJob | und
 		artifactPath: stored.artifactPath,
 		followUps: Array.isArray(stored.followUps) ? stored.followUps : [],
 		live: stored.live === true,
+		team: typeof stored.team === "string" && stored.team.trim() ? stored.team.trim() : undefined,
 		mailbox: Array.isArray(stored.mailbox)
 			? stored.mailbox.filter(
 					(item): item is MailboxMessage =>
@@ -351,6 +356,7 @@ export interface NewBackgroundJobOptions {
 	parentJobId?: string;
 	resumedFromJobId?: string;
 	live?: boolean;
+	team?: string;
 	followUps?: string[];
 }
 
@@ -381,6 +387,7 @@ export function createBackgroundJob(
 		resumedFromJobId: options.resumedFromJobId,
 		cwd: options.cwd ?? process.cwd(),
 		live: options.live === true,
+		team: options.team?.trim() || undefined,
 		sessionId,
 		sessionDir,
 		startedAt: Date.now(),
@@ -412,6 +419,12 @@ export function listBackgroundJobs(): BackgroundJob[] {
 	ensureLoaded();
 	scanDiskJobs(false);
 	return [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt);
+}
+
+export function listTeamJobs(team: string): BackgroundJob[] {
+	const name = team.trim();
+	if (!name) return [];
+	return listBackgroundJobs().filter((job) => job.team === name);
 }
 
 export function isBackgroundSessionRunning(sessionId: string): boolean {

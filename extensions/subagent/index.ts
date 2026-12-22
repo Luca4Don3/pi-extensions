@@ -35,6 +35,7 @@ import {
 	waitForSupervisorReply,
 } from "./mailbox.js";
 import { listBackgroundJobs } from "./background.js";
+import { resolveTeamMessageTargets } from "./team.js";
 import { detectUpstreamPiSubagents } from "./upstream.js";
 import { HANDBACK_ENV } from "./env.js";
 import { HANDBACK_DESCRIPTION, HANDBACK_TOOL, HandbackParams } from "./handback.js";
@@ -191,41 +192,58 @@ export default function (pi: ExtensionAPI) {
 
 	if (mailboxJobId) pi.registerTool({
 		name: "subagent-message",
-		label: "Message Parent",
-		description: "Send a message from this subagent to its parent job mailbox (or another agent).",
+		label: "Message Parent / Team",
+		description:
+			'Send a message from this subagent to its parent job mailbox, a sibling teammate (jobId or agent name), or broadcast to all active teammates with to: "team".',
 		parameters: SubagentMessageParams,
 		execute: async (_toolCallId, params) => {
 			const jobId = process.env[MAILBOX_JOB_ID_ENV]?.trim();
 			if (!jobId) throw new Error("subagent-message 只能在后台 job 子进程中使用。");
-			const targetName = params.to?.trim();
-			let targetId: string | undefined;
-			if (targetName) {
-				const jobs = listBackgroundJobs();
-				// 优先精确匹配 jobId；按 agent 名称寻址时优先匹配运行中的任务，避免 7 天内历史任务导致目标不唯一。
-				const byId = jobs.filter((job) => job.id === targetName);
-				const runningByAgent = jobs.filter((job) => job.agent === targetName && job.status === "running");
-				const matches =
-					byId.length > 0
-						? byId
-						: runningByAgent.length > 0
-							? runningByAgent
-							: jobs.filter((job) => job.agent === targetName);
-				if (matches.length !== 1) {
-					throw new Error(matches.length === 0 ? `未找到消息目标：${targetName}` : `消息目标不唯一：${targetName}`);
-				}
-				targetId = matches[0].id;
+			const resolution = resolveTeamMessageTargets({
+				senderJobId: jobId,
+				target: params.to,
+				jobs: listBackgroundJobs(),
+			});
+			if (resolution.error) throw new Error(resolution.error);
+			if (resolution.targets.length === 0) {
+				const message = appendMailboxMessage(jobId, {
+					from: jobId,
+					text: params.text,
+				});
+				return {
+					content: [{ type: "text" as const, text: `消息已发送（${message.id}）。` }],
+					details: {
+						jobId,
+						targetId: undefined as string | undefined,
+						targetIds: [] as string[],
+						broadcast: false,
+						messageId: message.id,
+					},
+				};
 			}
+			const recordTarget = resolution.isBroadcast ? `team:${resolution.team ?? ""}` : resolution.targets[0];
 			const message = appendMailboxMessage(jobId, {
 				from: jobId,
-				to: targetId,
+				to: recordTarget,
 				text: params.text,
 			});
-			if (targetId && targetId !== jobId) {
-				appendMailboxMessage(targetId, { from: jobId, to: targetId, text: params.text });
+			for (const targetId of resolution.targets) {
+				if (targetId !== jobId) {
+					appendMailboxMessage(targetId, { from: jobId, to: targetId, text: params.text });
+				}
 			}
+			const summary = resolution.isBroadcast
+				? `已向团队 ${resolution.team} 广播消息（${message.id}，送达 ${resolution.targets.length} 个成员：${resolution.targets.join(", ")}）。`
+				: `消息已发送（${message.id}） → ${resolution.targets[0]}。`;
 			return {
-				content: [{ type: "text" as const, text: `消息已发送（${message.id}）${targetId ? ` → ${targetId}` : ""}。` }],
-				details: { jobId, targetId, messageId: message.id },
+				content: [{ type: "text" as const, text: summary }],
+				details: {
+					jobId,
+					targetId: resolution.targets[0],
+					targetIds: resolution.targets,
+					broadcast: resolution.isBroadcast,
+					messageId: message.id,
+				},
 			};
 		},
 	});

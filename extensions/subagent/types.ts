@@ -112,6 +112,8 @@ export interface RunControls {
 	codemode?: boolean;
 	/** 注入子代理系统提示的父会话上下文快照。 */
 	parentContext?: string;
+	/** 注入子代理系统提示的 Agent Team 成员表与通信指南。 */
+	teamRoster?: string;
 	/** 持久化子会话；后台/续聊使用。未设置时传 --no-session。 */
 	session?: { id: string; dir: string };
 	/** 当前后台 job ID；写入子进程环境，供嵌套 job 建立父子关系。 */
