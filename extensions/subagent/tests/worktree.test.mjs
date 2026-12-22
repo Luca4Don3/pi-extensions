@@ -177,3 +177,30 @@ test("parallel worktree 在摘要中返回分支", async () => {
 		fs.rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("worktree 保留 monorepo 子目录前缀且跳过 pre-commit 钩子与 GPG 签名", async () => {
+	const repo = makeRepo();
+	const sub = join(repo, "packages", "web");
+	fs.mkdirSync(sub, { recursive: true });
+	fs.writeFileSync(join(sub, "index.ts"), "export const x = 1;\n");
+	git(repo, ["add", "."]);
+	git(repo, ["commit", "-m", "add sub"]);
+	// 故意启用会失败的 pre-commit 钩子与 gpgsign，验证 finalizeWorktree 不会被阻断。
+	git(repo, ["config", "commit.gpgsign", "true"]);
+	const hookPath = join(repo, ".git", "hooks", "pre-commit");
+	fs.writeFileSync(hookPath, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+
+	const restore = withScript(
+		`require("node:fs").writeFileSync("sub-out.txt","from-sub");${message}`,
+	);
+	try {
+		const r = await invoke("wt-writer", sub);
+		assert.notEqual(r.isError, true, JSON.stringify(r.content));
+		const branch = r.details.results[0].worktree?.branch;
+		assert.ok(branch);
+		assert.equal(git(repo, ["show", `${branch}:packages/web/sub-out.txt`]), "from-sub");
+	} finally {
+		restore();
+		fs.rmSync(repo, { recursive: true, force: true });
+	}
+});

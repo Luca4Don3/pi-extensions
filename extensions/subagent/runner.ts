@@ -358,7 +358,7 @@ async function runSingleAgentUnqueued(
 		if (controls.worktree ?? agent.worktree) {
 			try {
 				worktreeInfo = await createWorktree(effectiveCwd, `${agentName}${step ? ` step ${step}` : ""}`);
-				effectiveCwd = worktreeInfo.path;
+				effectiveCwd = worktreeInfo.cwd ?? worktreeInfo.path;
 			} catch (error) {
 				currentResult.exitCode = 1;
 				currentResult.stopReason = "error";

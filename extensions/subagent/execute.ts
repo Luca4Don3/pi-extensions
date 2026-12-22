@@ -686,7 +686,7 @@ export async function executeSubagent(
 				if (params.worktree ?? liveAgent.worktree) {
 					try {
 						liveWorktree = await createWorktree(liveCwd, `${selectedAgent} live`);
-						liveCwd = liveWorktree.path;
+						liveCwd = liveWorktree.cwd ?? liveWorktree.path;
 					} catch (error) {
 						return {
 							content: [{ type: "text", text: `live worktree 创建失败：${(error as Error).message}` }],
