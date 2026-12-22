@@ -136,6 +136,28 @@ test("清理不存在的根目录不抛错", async () => {
 	assert.equal(await cleanupArtifacts({ root }), 0);
 });
 
+test("cleanupArtifacts 使用 lstat，不跟随过期符号链接删除外部目标", async () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagent-cleanup-sym-"));
+	const outside = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagent-cleanup-out-"));
+	try {
+		const sessionDir = path.join(root, "s1");
+		fs.mkdirSync(sessionDir);
+		const target = path.join(outside, "old.txt");
+		fs.writeFileSync(target, "keep");
+		const oldTime = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+		fs.utimesSync(target, oldTime, oldTime);
+		fs.symlinkSync(target, path.join(sessionDir, "link.md"));
+
+		const removed = await cleanupArtifacts({ root });
+		assert.equal(removed, 0);
+		assert.equal(fs.existsSync(target), true);
+		assert.equal(fs.existsSync(sessionDir), true);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+		fs.rmSync(outside, { recursive: true, force: true });
+	}
+});
+
 test("保留天数可由环境变量覆盖，非法值回退默认", () => {
 	const day = 24 * 60 * 60 * 1000;
 	assert.equal(artifactMaxAgeMs({}), DEFAULT_ARTIFACT_MAX_AGE_DAYS * day);
