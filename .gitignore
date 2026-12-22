@@ -1,5 +1,6 @@
 # 依赖、构建输出与本地测试产物
 node_modules/
+package-lock.json
 .temp/
 dist/
 build/
