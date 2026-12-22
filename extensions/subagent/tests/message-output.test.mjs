@@ -71,3 +71,12 @@ test("非 assistant 消息不参与输出提取", () => {
 	assert.equal(getFinalOutput(messages), "");
 	assert.equal(hasTextOutput(messages), false);
 });
+
+test("末尾只有空文本块 + toolCall 时不遮蔽前面有效文本", () => {
+	const messages = [
+		assistant([{ type: "text", text: "有效结论" }]),
+		assistant([{ type: "text", text: "   " }, { type: "toolCall", name: "read", arguments: {} }]),
+	];
+	assert.equal(getFinalOutput(messages), "有效结论");
+	assert.equal(hasTextOutput(messages), true);
+});

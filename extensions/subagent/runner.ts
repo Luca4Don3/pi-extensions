@@ -12,6 +12,7 @@ import {
 	formatAvailableAgents,
 	formatDuration,
 	parseStructuredOutput,
+	resultOutput,
 } from "./format.js";
 import { buildChildEnvironment, readSubagentDepth } from "./env.js";
 import { HANDBACK_TOOL, buildHandbackPolicy, extractHandback } from "./handback.js";
@@ -698,7 +699,9 @@ async function runSingleAgentUnqueued(
 		) {
 			let parsed: unknown;
 			try {
-				parsed = parseStructuredOutput(getFinalOutput(currentResult.messages));
+				parsed = parseStructuredOutput(
+					currentResult.handback?.summary || getFinalOutput(currentResult.messages),
+				);
 			} catch (error) {
 				currentResult.failureKind = "schema";
 				currentResult.stopReason = "schema";
@@ -718,6 +721,7 @@ async function runSingleAgentUnqueued(
 			}
 			if (currentResult.failureKind === undefined) currentResult.structuredOutput = parsed;
 		}
+		const hasDeliverable = Boolean(currentResult.handback) || hasTextOutput(currentResult.messages);
 		// 验收命令只来自 agent frontmatter；模型只能选择 agent，无法传入命令。
 		const verifyCommand = agent.verify?.trim();
 		if (
@@ -726,7 +730,7 @@ async function runSingleAgentUnqueued(
 			!controls.skipAcceptance &&
 			currentResult.exitCode === 0 &&
 			currentResult.failureKind === undefined &&
-			hasTextOutput(currentResult.messages) &&
+			hasDeliverable &&
 			!signal?.aborted
 		) {
 			const acceptance = await runAcceptance({
@@ -746,8 +750,8 @@ async function runSingleAgentUnqueued(
 			}
 		}
 		// 完整输出较大时落盘（成功与失败都保留），模型只接收摘要与路径。
-		if (sessionId && hasTextOutput(currentResult.messages)) {
-			const fullOutput = getFinalOutput(currentResult.messages);
+		if (sessionId && hasDeliverable) {
+			const fullOutput = resultOutput(currentResult);
 			if (shouldPersistOutput(fullOutput)) {
 				try {
 					const artifact = await writeArtifact({

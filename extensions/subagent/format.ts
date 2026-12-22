@@ -171,9 +171,15 @@ export function formatToolCall(
 	}
 }
 
-/** 父代理优先看到的文本：handback.summary 优先于 assistant 最后一条文本。 */
+/** 父代理优先看到的文本：handback 结构化结果优先于 assistant 最后一条文本。 */
 export function resultOutput(result: SingleResult): string {
-	return result.handback?.summary || getFinalOutput(result.messages);
+	const hb = result.handback;
+	if (!hb) return getFinalOutput(result.messages);
+	const extras: string[] = [];
+	if (hb.status !== "done") extras.push(`status: ${hb.status}`);
+	if (hb.artifacts?.length) extras.push(`artifacts: ${hb.artifacts.join(", ")}`);
+	if (hb.next) extras.push(`next: ${hb.next}`);
+	return extras.length > 0 ? `${hb.summary}\n\n[${extras.join(" | ")}]` : hb.summary;
 }
 
 const MAX_COMPACT_TOOL_CALLS = 30;

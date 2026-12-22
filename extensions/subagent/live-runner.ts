@@ -252,7 +252,7 @@ async function applyOutputContract(input: LiveInput, result: SingleResult): Prom
 	}
 	let parsed: unknown;
 	try {
-		parsed = parseStructuredOutput(getFinalOutput(result.messages));
+		parsed = parseStructuredOutput(result.handback?.summary || getFinalOutput(result.messages));
 	} catch (error) {
 		result.failureKind = "schema";
 		result.stopReason = "schema";
