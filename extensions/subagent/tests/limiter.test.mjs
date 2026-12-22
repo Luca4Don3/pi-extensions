@@ -123,3 +123,26 @@ test("阈值以下不清理", () => {
 	assert.equal(pruneIdleLimiters(map, 10), 0);
 	assert.equal(map.size, 1);
 });
+
+test("setLimit 调大上限后立即放行排队任务", async () => {
+	const limiter = createSharedLimiter(1);
+	let secondStarted = false;
+	const first = limiter.run(async () => {
+		await delay(80);
+	});
+	const second = limiter.run(async () => {
+		secondStarted = true;
+		await delay(10);
+	});
+	assert.equal(limiter.queued, 1);
+	limiter.setLimit(2);
+	await delay(15);
+	assert.equal(secondStarted, true);
+	await Promise.all([first, second]);
+});
+
+test("mapWithConcurrencyLimit 对 NaN 并发回退为 1", async () => {
+	const { mapWithConcurrencyLimit } = await jiti.import(new URL("../concurrency.ts", import.meta.url).pathname);
+	const out = await mapWithConcurrencyLimit([1, 2, 3], Number.NaN, async (x) => x * 2);
+	assert.deepEqual(out, [2, 4, 6]);
+});

@@ -1,3 +1,5 @@
+import { appendHeldWriteLock, HELD_WRITE_LOCKS_ENV } from "./write-lock.js";
+
 /** 嵌套深度与白名单环境变量。 */
 export const DEPTH_ENV = "PI_SUBAGENT_DEPTH";
 export const HANDBACK_ENV = "PI_SUBAGENT_HANDBACK";
@@ -46,6 +48,7 @@ export function buildChildEnvironment(
 	depth: number,
 	base: NodeJS.ProcessEnv = process.env,
 	jobId?: string,
+	heldWriteLockKey?: string,
 ): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = { ...base };
 	// 先按 agent 声明移除变量；宿主策略变量（PI_SUBAGENT_*）禁止被 unsetEnv 移除，
@@ -70,6 +73,9 @@ export function buildChildEnvironment(
 				? NO_ALLOWED_AGENTS_SENTINEL
 				: agent.allowedSubagents.join(",");
 	if (jobId?.trim()) env[JOB_ID_ENV] = jobId.trim();
+	if (heldWriteLockKey) {
+		env[HELD_WRITE_LOCKS_ENV] = appendHeldWriteLock(base, heldWriteLockKey);
+	}
 	return env;
 }
 

@@ -296,3 +296,40 @@ test("本机存活进程的旧锁不会被清理", async () => {
 		fs.rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("嵌套同仓库写任务立即失败并提示使用 worktree，避免死锁", async () => {
+	const key = writeLock.repoKey(dir);
+	const prev = process.env[writeLock.HELD_WRITE_LOCKS_ENV];
+	process.env[writeLock.HELD_WRITE_LOCKS_ENV] = JSON.stringify([key]);
+	try {
+		const started = Date.now();
+		const r = await invoke("writer");
+		assert.equal(r.isError, true);
+		assert.match(r.content[0].text, /死锁/);
+		assert.match(r.content[0].text, /worktree/);
+		assert.ok(Date.now() - started < 1000);
+	} finally {
+		if (prev === undefined) delete process.env[writeLock.HELD_WRITE_LOCKS_ENV];
+		else process.env[writeLock.HELD_WRITE_LOCKS_ENV] = prev;
+	}
+});
+
+test("损坏/空锁文件按短超时清理且校验 createdAt/host 字段", async () => {
+	const repo = fs.mkdtempSync(join(resolve(".temp"), "subagent-corrupt-lock-"));
+	const file = lockFilePath(repo);
+	fs.mkdirSync(dirname(file), { recursive: true });
+	fs.writeFileSync(file, "");
+	const past = new Date(Date.now() - 10_000);
+	fs.utimesSync(file, past, past);
+	try {
+		const result = await getWriteLock(repo).run(async () => "recovered");
+		assert.equal(result, "recovered");
+	} finally {
+		try {
+			fs.unlinkSync(file);
+		} catch {
+			// 已清理。
+		}
+		fs.rmSync(repo, { recursive: true, force: true });
+	}
+});

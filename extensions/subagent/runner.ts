@@ -27,7 +27,13 @@ import { resolveAgentSkills } from "./skill-paths.js";
 import { describeSpawnFailure } from "./spawn-failure.js";
 import { accumulateUsage, buildUsageRecord, createUsageStats } from "./usage.js";
 import type { ResolvedModelConfig } from "./model-config.js";
-import { getWriteLock, inferWrites } from "./write-lock.js";
+import {
+	getLocalWriteLock,
+	inferWrites,
+	readHeldWriteLocks,
+	repoKey,
+	withFileWriteLock,
+} from "./write-lock.js";
 import { createWorktree, finalizeWorktree, type WorktreeInfo } from "./worktree.js";
 import { appendAudit, shouldPersistOutput, writeArtifact } from "./artifact.js";
 import {
@@ -61,32 +67,51 @@ export async function runSingleAgent(
 	maxOutputChars = DEFAULT_MAX_OUTPUT_CHARS,
 	controls: RunControls = {},
 ): Promise<SingleResult> {
-	// 先取 per-agent 名额，再取共享名额，避免占着共享池等待角色名额。
-	const run = () =>
-		sharedLimiter.run(
-			() =>
-				runSingleAgentUnqueued(
-					defaultCwd,
-					agents,
-					agentName,
-					task,
-					cwd,
-					step,
-					signal,
-					onUpdate,
-					makeDetails,
-					modelConfig,
-					maxOutputChars,
-					controls,
-				),
-			signal,
-		);
 	const limit = agents.find((item) => item.name === agentName)?.maxConcurrency;
-	const withAgent = () => (limit ? getAgentLimiter(agentName, limit).run(run, signal) : run());
 	const agent = agents.find((item) => item.name === agentName);
 	const useWorktree = controls.worktree ?? agent?.worktree ?? false;
+	const needsWriteLock = Boolean(agent && inferWrites(agent) && !useWorktree);
+	const targetCwd = cwd ?? defaultCwd;
+	const targetRepoKey = needsWriteLock ? repoKey(targetCwd) : undefined;
+	if (targetRepoKey && readHeldWriteLocks(process.env).includes(targetRepoKey)) {
+		const message = "当前父进程已持有同一仓库的写锁，嵌套写任务会引发死锁；请设置 worktree: true 隔离工作树。";
+		return {
+			agent: agentName,
+			agentSource: agent?.source ?? "unknown",
+			task,
+			exitCode: 1,
+			messages: [],
+			stderr: message,
+			errorMessage: message,
+			stopReason: "error",
+			failureKind: "runtime",
+			usage: createUsageStats(),
+			step,
+		};
+	}
+
+	const invokeUnqueued = (extraControls: RunControls) =>
+		runSingleAgentUnqueued(
+			defaultCwd,
+			agents,
+			agentName,
+			task,
+			cwd,
+			step,
+			signal,
+			onUpdate,
+			makeDetails,
+			modelConfig,
+			maxOutputChars,
+			extraControls,
+		);
+	// 先取 per-agent 名额，再取共享名额，避免占着共享池等待角色名额。
+	const runInPools = (fn: () => Promise<SingleResult>) => {
+		const withShared = () => sharedLimiter.run(fn, signal);
+		return limit ? getAgentLimiter(agentName, limit).run(withShared, signal) : withShared();
+	};
 	// worktree 是独立工作树，不需要仓库写锁；只读任务同样不取锁。
-	if (!agent || !inferWrites(agent) || useWorktree) return withAgent();
+	if (!needsWriteLock) return runInPools(() => invokeUnqueued(controls));
 	// 获取写锁前先给出状态提示；排队时 TUI 不会显示“运行中”而没有解释。
 	if (onUpdate) {
 		try {
@@ -98,7 +123,19 @@ export async function runSingleAgent(
 			// 状态通知失败不影响任务。
 		}
 	}
-	return getWriteLock(cwd ?? defaultCwd).run(withAgent, signal);
+	// 先在进程内按仓库排队（不占共享池），拿到共享池名额后再获取跨进程文件锁，
+	// 避免共享池满载时白占文件锁阻塞其他进程。
+	return getLocalWriteLock(targetCwd).run(
+		() =>
+			runInPools(() =>
+				withFileWriteLock(
+					targetCwd,
+					() => invokeUnqueued({ ...controls, heldWriteLockKey: targetRepoKey }),
+					signal,
+				),
+			),
+		signal,
+	);
 }
 
 async function runSingleAgentUnqueued(
@@ -363,8 +400,8 @@ async function runSingleAgentUnqueued(
 				// POSIX 下独立建进程组，超时/取消时可一并终止子代理派生的后代进程树。
 				detached: process.platform !== "win32",
 				stdio: ["pipe", "pipe", "pipe"],
-				// 每层深度 +1；本 agent 的白名单随环境传给下一层。
-				env: buildChildEnvironment(agent, depth, process.env, controls.jobId),
+				// 每层深度 +1；本 agent 的白名单与已持有写锁随环境传给下一层。
+				env: buildChildEnvironment(agent, depth, process.env, controls.jobId, controls.heldWriteLockKey),
 			});
 			// 任务经 stdin 传入：不占用命令行参数长度上限，也不出现在进程列表里。
 			// 子进程提前退出时写入会产生 EPIPE，退出码与 stderr 才是权威结果。

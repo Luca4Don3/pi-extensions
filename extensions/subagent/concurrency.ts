@@ -1,6 +1,8 @@
 export interface SharedLimiter {
 	/** 排队获取一个执行名额；signal 取消时从队列移除并拒绝。 */
 	run<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T>;
+	/** 动态调整并发上限；调大时立即放行排队任务。 */
+	setLimit(limit: number): void;
 	readonly active: number;
 	readonly queued: number;
 }
@@ -10,13 +12,18 @@ export interface SharedLimiter {
  * 避免主代理同时发起多个批次时把子进程数打满。
  */
 export function createSharedLimiter(limit: number): SharedLimiter {
-	const max = Math.max(1, Math.floor(limit) || 1);
+	let max = Math.max(1, Math.floor(limit) || 1);
 	let active = 0;
 	const waiting: Array<() => void> = [];
+	const drain = () => {
+		while (active < max && waiting.length > 0) {
+			const next = waiting.shift();
+			if (next) next();
+		}
+	};
 	const releaseOne = () => {
 		active--;
-		const next = waiting.shift();
-		if (next) next();
+		drain();
 	};
 	const acquire = (signal?: AbortSignal): Promise<() => void> =>
 		new Promise((resolve, reject) => {
@@ -56,6 +63,10 @@ export function createSharedLimiter(limit: number): SharedLimiter {
 			} finally {
 				releaseSlot();
 			}
+		},
+		setLimit(nextLimit: number) {
+			max = Math.max(1, Math.floor(nextLimit) || 1);
+			drain();
 		},
 		get active() {
 			return active;
@@ -107,7 +118,8 @@ export async function mapWithConcurrencyLimit<TIn, TOut>(
 	const results: TOut[] = new Array(items.length);
 	let nextIndex = 0;
 	try {
-		const limit = Math.max(1, Math.min(concurrency, items.length));
+		const safeConcurrency = Math.max(1, Math.floor(concurrency) || 1);
+		const limit = Math.max(1, Math.min(safeConcurrency, items.length));
 		const workers = Array.from({ length: items.length ? limit : 0 }, async () => {
 			while (!failed) {
 				const index = nextIndex++;
