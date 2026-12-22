@@ -69,13 +69,54 @@ function scanDirectory(
 	return undefined;
 }
 
+function safeRealpath(target: string): string | undefined {
+	try {
+		return fs.realpathSync(target);
+	} catch {
+		return undefined;
+	}
+}
+
+function isWithinRealRoot(realTarget: string, realRoot: string): boolean {
+	const rel = path.relative(realRoot, realTarget);
+	return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+function isWithinAnyRealRoot(realTarget: string, allowedRealRoots: readonly string[]): boolean {
+	return allowedRealRoots.some((root) => isWithinRealRoot(realTarget, root));
+}
+
+function validateSkillTarget(candidate: string, allowedRealRoots: readonly string[]): string | undefined {
+	const real = safeRealpath(candidate);
+	if (!real || !isWithinAnyRealRoot(real, allowedRealRoots)) return undefined;
+	try {
+		const stat = fs.statSync(real);
+		if (stat.isFile()) {
+			return /\.md$/i.test(real) ? candidate : undefined;
+		}
+		if (stat.isDirectory()) {
+			const skillFile = path.join(candidate, SKILL_FILE);
+			const realSkillFile = safeRealpath(skillFile);
+			if (!realSkillFile || !isWithinAnyRealRoot(realSkillFile, allowedRealRoots)) return undefined;
+			return fs.statSync(realSkillFile).isFile() ? candidate : undefined;
+		}
+	} catch {
+		return undefined;
+	}
+	return undefined;
+}
+
 function findInDirectory(root: string, name: string): string | undefined {
-	if (!fs.existsSync(root)) return undefined;
+	if (!name || name === "." || name === ".." || name.includes("/") || name.includes("\\")) return undefined;
+	const realRoot = safeRealpath(root);
+	if (!realRoot) return undefined;
+	const allowed = [realRoot];
 	const direct = path.join(root, name);
-	if (fs.existsSync(path.join(direct, SKILL_FILE))) return direct;
+	if (validateSkillTarget(direct, allowed)) return direct;
 	const standalone = path.join(root, `${name}.md`);
-	if (fs.existsSync(standalone)) return standalone;
-	return scanDirectory(root, name, 0, { entries: 0 });
+	if (validateSkillTarget(standalone, allowed)) return standalone;
+	const found = scanDirectory(root, name, 0, { entries: 0 });
+	return found ? validateSkillTarget(found, allowed) : undefined;
 }
 
 /**
@@ -99,14 +140,19 @@ export function skillRoots(cwd: string): string[] {
 	return [...new Set(roots.map((root) => path.resolve(root)))];
 }
 
-function resolvePathSkill(value: string, cwd: string): string | undefined {
+function resolvePathSkill(
+	value: string,
+	cwd: string,
+	allowedRealRoots: readonly string[],
+): string | undefined {
 	const resolved = path.resolve(cwd, value);
-	try {
-		const stat = fs.statSync(resolved);
-		if (stat.isFile()) return /\.md$/i.test(resolved) ? resolved : undefined;
-		if (stat.isDirectory()) return fs.existsSync(path.join(resolved, SKILL_FILE)) ? resolved : undefined;
-	} catch {
-		return undefined;
+	return validateSkillTarget(resolved, allowedRealRoots);
+}
+
+function findSkillByName(roots: readonly string[], name: string): string | undefined {
+	for (const root of roots) {
+		const found = findInDirectory(root, name);
+		if (found) return found;
 	}
 	return undefined;
 }
@@ -123,6 +169,7 @@ export function resolveAgentSkills(
 	roots: readonly string[] = skillRoots(cwd),
 ): SkillResolution {
 	if (skills === "inherit" || skills === undefined) return { paths: [], missing: [] };
+	const allowedRealRoots = [...new Set([cwd, ...roots].map(safeRealpath).filter((p): p is string => Boolean(p)))];
 	const paths: string[] = [];
 	const missing: string[] = [];
 	const seen = new Set<string>();
@@ -130,8 +177,8 @@ export function resolveAgentSkills(
 		const value = raw.trim();
 		if (!value) continue;
 		const resolved = isPathLike(value)
-			? resolvePathSkill(value, cwd)
-			: roots.map((root) => findInDirectory(root, value)).find((found) => found !== undefined);
+			? resolvePathSkill(value, cwd, allowedRealRoots)
+			: findSkillByName(roots, value);
 		if (!resolved) {
 			missing.push(value);
 			continue;

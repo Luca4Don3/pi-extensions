@@ -103,3 +103,47 @@ test("skillRoots 默认包含项目技能目录", () => {
 	assert.ok(defaults.includes(resolve(cwd, ".pi", "skills")));
 	assert.ok(defaults.includes(resolve(cwd, ".agents", "skills")));
 });
+
+test("拒绝越界路径、目录穿越名称与指向允许根目录外的符号链接", () => {
+	const outsideDir = join(root, "outside");
+	fs.mkdirSync(outsideDir, { recursive: true });
+	const outsideMd = join(outsideDir, "secret.md");
+	const outsideJson = join(outsideDir, "auth.json");
+	fs.writeFileSync(outsideMd, "secret");
+	fs.writeFileSync(outsideJson, '{"token":"secret"}');
+
+	const symlinkEscape = join(cwd, "skills", "leak-outside.md");
+	const symlinkNonMd = join(cwd, "skills", "leak-json.md");
+	const inCwdJson = join(cwd, "skills", "local.json");
+	fs.writeFileSync(inCwdJson, '{"a":1}');
+	fs.symlinkSync(outsideMd, symlinkEscape);
+	fs.symlinkSync(inCwdJson, symlinkNonMd);
+
+	const escapeSkillDir = join(projectSkills, "escape-dir");
+	fs.mkdirSync(escapeSkillDir, { recursive: true });
+	fs.symlinkSync(outsideMd, join(escapeSkillDir, "SKILL.md"));
+
+	const result = resolveAgentSkills(
+		[
+			"../outside/secret.md",
+			outsideMd,
+			"skills/leak-outside.md",
+			"skills/leak-json.md",
+			"..",
+			".",
+			"escape-dir",
+		],
+		cwd,
+		roots,
+	);
+	assert.deepEqual(result.paths, []);
+	assert.deepEqual(result.missing, [
+		"../outside/secret.md",
+		outsideMd,
+		"skills/leak-outside.md",
+		"skills/leak-json.md",
+		"..",
+		".",
+		"escape-dir",
+	]);
+});
