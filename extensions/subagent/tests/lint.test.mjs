@@ -70,3 +70,23 @@ test("后台子进程专用工具不会被误报为未知工具", () => {
 	];
 	assert.deepEqual(lintAgents(agents, new Set(["read", "subagent"])), []);
 });
+
+test("handback: true 且显式列出 handback 工具不误报未知工具，同时检查 outputSchema/extensions 冲突", () => {
+	const ok = lintAgents(
+		[{ ...base, name: "hb", tools: ["read", "handback"], handback: true }],
+		new Set(["read"]),
+	);
+	assert.deepEqual(ok, []);
+
+	const issues = lintAgents(
+		[
+			{ ...base, name: "bad-ext", allowedSubagents: ["hb"], extensions: "none" },
+			{ ...base, name: "bad-schema", outputSchema: "{not-json" },
+			{ ...base, name: "overlap", tools: ["read", "bash"], disallowedTools: ["bash"] },
+		],
+		new Set(["read", "bash"]),
+	);
+	assert.ok(issues.some((i) => i.agent === "bad-ext" && /extensions: none/.test(i.message)));
+	assert.ok(issues.some((i) => i.agent === "bad-schema" && /合法 JSON/.test(i.message)));
+	assert.ok(issues.some((i) => i.agent === "overlap" && /disallowedTools/.test(i.message)));
+});

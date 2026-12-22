@@ -57,7 +57,7 @@ pi 工具调用
 
 ## 权限边界
 
-**模型可控**：`agent`、`task`、`tasks`、`chain`、`agentScope`、`model`、`thinking`、`codemode`、`forkTurns`、`background`、`timeoutMs`、`chainTimeoutMs`、`worktree`、`acceptance`、`maxOutputChars`、`maxPreviousChars`、`cwd`、`confirmProjectAgents`。
+**模型可控**：`agent`、`agentTags`、`task`、`tasks`、`chain`、`agentScope`、`model`、`thinking`、`codemode`、`forkTurns`、`background`、`live`、`taskId`、`maxTurns`、`timeoutMs`、`chainTimeoutMs`、`worktree`、`acceptance`、`maxOutputChars`、`maxPreviousChars`、`cwd`、`confirmProjectAgents`。
 
 **只能由宿主或 agent 文件决定**（内置角色可被同名 user/project 覆盖）：
 
@@ -101,10 +101,10 @@ pi 工具调用
 
 ## 失败分类
 
-`spawn`、`timeout`、`aborted`、`empty`、`model`、`output`、`runtime`、`acceptance`、`budget`、`schema`。
+`spawn`、`timeout`、`aborted`、`empty`、`model`、`output`、`runtime`、`acceptance`、`budget`、`schema`、`turns`、`handback`。
 
 失败分类写入结果详情，并在错误文本与并行摘要中展示。
 
 ## 测试
 
-离线测试不调用模型，使用 fake 子进程、真实 git 与 shell 命令。CI 在 Node 22/23/24 上执行 `npm run typecheck`、`npm test`、CodeQL 与代码分析。
+离线测试不调用模型，使用 fake 子进程、真实 git 与 shell 命令。CI 在 Node 22/23/24 上执行 `npm run typecheck` 与 `npm test`。

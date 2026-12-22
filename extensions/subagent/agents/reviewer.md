@@ -7,8 +7,8 @@ tools: read, grep, find, ls, bash
 codemode: true
 tags: review, read-only, verify
 maxTurns: 60
-maxOutputChars: 1000
-maxPreviousChars: 1200
+maxOutputChars: 1400
+maxPreviousChars: 1400
 ---
 
 你是资深代码审查专家。bash 可用命令：git diff, git log, git show。

@@ -1,3 +1,5 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import type { AgentConfig } from "./agents.js";
 import { isProtectedSubagentEnvKey } from "./env.js";
 import { resolveAgentSkills } from "./skill-paths.js";
@@ -71,12 +73,49 @@ export function lintAgents(
 					agent: agent.name,
 					message: "声明了 allowed_subagents，但 tools 不含 subagent，白名单不会生效。",
 				});
+			} else if (agent.extensions === "none" && agent.tools === undefined) {
+				issues.push({
+					agent: agent.name,
+					message: "声明了 allowed_subagents，但 extensions: none 且未显式列出 subagent 工具，嵌套能力会被关闭。",
+				});
+			}
+		}
+		if (agent.tools && agent.disallowedTools?.length) {
+			const denied = new Set(agent.disallowedTools);
+			for (const tool of agent.tools) {
+				if (tool === "codemode" || tool === "handback") continue;
+				if (denied.has(tool)) {
+					issues.push({ agent: agent.name, message: `tools 与 disallowedTools 同时包含 ${tool}；运行时会被禁用。` });
+				}
 			}
 		}
 		if (toolNames && toolNames.size > 0 && agent.tools) {
 			for (const tool of agent.tools) {
-				if (!toolNames.has(tool) && !BACKGROUND_ONLY_TOOLS.has(tool)) {
+				const isChildHandback = tool === "handback" && agent.handback === true;
+				if (!toolNames.has(tool) && !BACKGROUND_ONLY_TOOLS.has(tool) && !isChildHandback) {
 					issues.push({ agent: agent.name, message: `tools 包含未知工具：${tool}` });
+				}
+			}
+		}
+		if (agent.outputSchema) {
+			const trimmed = agent.outputSchema.trim();
+			if (trimmed.startsWith("{")) {
+				try {
+					const parsed = JSON.parse(trimmed);
+					if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+						issues.push({ agent: agent.name, message: "outputSchema 必须是 JSON 对象。" });
+					}
+				} catch {
+					issues.push({ agent: agent.name, message: "outputSchema 不是合法 JSON。" });
+				}
+			} else if (cwd) {
+				const root = path.resolve(cwd);
+				const file = path.resolve(root, trimmed);
+				const rel = path.relative(root, file);
+				if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+					issues.push({ agent: agent.name, message: `outputSchema 路径越界：${trimmed}` });
+				} else if (!fs.existsSync(file)) {
+					issues.push({ agent: agent.name, message: `找不到 outputSchema 文件：${trimmed}` });
 				}
 			}
 		}
