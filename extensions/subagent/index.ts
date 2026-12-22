@@ -54,10 +54,9 @@ export {
 export { MAX_CONCURRENCY_ENV, resolveSharedConcurrency } from "./limiter.js";
 export { formatAvailableAgents, parseStructuredOutput } from "./format.js";
 
-// 启动时清理过期落盘文件；失败不影响加载。
-void cleanupArtifacts().catch(() => {});
-
 export default function (pi: ExtensionAPI) {
+	// 扩展加载时清理过期落盘文件；失败不影响加载，且避免纯模块 import 产生磁盘副作用。
+	void cleanupArtifacts().catch(() => {});
 	// 主会话不注册只能由后台 job 子进程使用的工具，避免占描述 token 并在调用时必然报错。
 	const mailboxJobId = process.env[MAILBOX_JOB_ID_ENV]?.trim();
 	const supervisorEnabled =
@@ -201,7 +200,15 @@ export default function (pi: ExtensionAPI) {
 			let targetId: string | undefined;
 			if (targetName) {
 				const jobs = listBackgroundJobs();
-				const matches = jobs.filter((job) => job.id === targetName || job.agent === targetName);
+				// 优先精确匹配 jobId；按 agent 名称寻址时优先匹配运行中的任务，避免 7 天内历史任务导致目标不唯一。
+				const byId = jobs.filter((job) => job.id === targetName);
+				const runningByAgent = jobs.filter((job) => job.agent === targetName && job.status === "running");
+				const matches =
+					byId.length > 0
+						? byId
+						: runningByAgent.length > 0
+							? runningByAgent
+							: jobs.filter((job) => job.agent === targetName);
 				if (matches.length !== 1) {
 					throw new Error(matches.length === 0 ? `未找到消息目标：${targetName}` : `消息目标不唯一：${targetName}`);
 				}
@@ -242,7 +249,7 @@ export default function (pi: ExtensionAPI) {
 
 	if (typeof pi.on === "function") {
 		pi.on("session_start", (_event, ctx) => {
-			const upstream = detectUpstreamPiSubagents();
+			const upstream = detectUpstreamPiSubagents(undefined, ctx.cwd);
 			if (upstream.found) {
 				ctx.ui.notify(
 					`检测到上游 pi-subagents 同时安装（${upstream.source}）。两者都会注册 subagent 工具，结果可能取决于加载顺序；请只保留一个。`,

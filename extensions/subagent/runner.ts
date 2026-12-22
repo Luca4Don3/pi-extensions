@@ -261,15 +261,14 @@ async function runSingleAgentUnqueued(
 		let tools = agent.tools.filter((tool) => !deniedTools.has(tool));
 		if (codemodeEnabled && !tools.includes("codemode")) tools = [...tools, "codemode"];
 		else if (codemode === false) tools = tools.filter((tool) => tool !== "codemode");
-		// 普通后台子代理需要 contact_supervisor 才能向父代理提问；显式 tools
-		// 列表不应把它挡掉。前台没有 jobId，不注入。
-		if (
-			controls.jobId &&
-			agent.extensions !== "none" &&
-			!deniedTools.has("contact_supervisor") &&
-			!tools.includes("contact_supervisor")
-		) {
-			tools = [...tools, "contact_supervisor"];
+		// 普通后台子代理需要 contact_supervisor 与 mailbox 工具与父代理互通；
+		// 显式 tools 列表不应把它们挡掉。前台没有 jobId，不注入。
+		if (controls.jobId && agent.extensions !== "none") {
+			for (const bgTool of ["contact_supervisor", "subagent-message", "subagent-inbox"]) {
+				if (!deniedTools.has(bgTool) && !tools.includes(bgTool)) {
+					tools = [...tools, bgTool];
+				}
+			}
 		}
 		if (
 			agent.handback &&
@@ -537,8 +536,12 @@ async function runSingleAgentUnqueued(
 									? block.arguments.question.trim()
 									: "";
 								if (!question) continue;
+								const extraContext = typeof block.arguments?.context === "string"
+									? block.arguments.context.trim()
+									: "";
+								const fullQuestion = extraContext ? `${question}\n\n上下文：${extraContext}` : question;
 								try {
-									controls.onSupervisorQuestion({ questionId, question });
+									controls.onSupervisorQuestion({ questionId, question: fullQuestion });
 								} catch {
 									// 通知失败不阻断子进程输出解析。
 								}
