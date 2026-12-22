@@ -13,7 +13,7 @@ export function describeSpawnFailure(error: unknown, command: string, cwd?: stri
 	const code = (error as NodeJS.ErrnoException | undefined)?.code;
 	if (code === "ENOENT") {
 		if (cwd && !fs.existsSync(cwd)) {
-			return `工作目录不存在：${cwd}`;
+			return "工作目录不存在或不可访问（ENOENT）：请检查 cwd 配置。";
 		}
 		return `找不到可执行文件 ${command}：请确认 pi 已在 PATH 中，或用 PI_SUBAGENT_CLI 指定入口。`;
 	}
