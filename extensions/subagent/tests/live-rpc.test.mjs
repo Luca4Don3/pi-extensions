@@ -35,6 +35,10 @@ fs.writeFileSync(
 	join(agentsDir, "live-verify.md"),
 	`---\nname: live-verify\ndescription: live verify fixture\ntools: read\nverify: "true"\n---\nVerify.\n`,
 );
+fs.writeFileSync(
+	join(agentsDir, "live-handback.md"),
+	`---\nname: live-handback\ndescription: live handback fixture\ntools: read\nhandback: true\noutput: json\nverify: "true"\n---\nSubmit structured handback.\n`,
+);
 
 const rpc = join(dir, "fake-rpc.cjs");
 fs.writeFileSync(
@@ -255,6 +259,153 @@ process.on("SIGTERM",()=>process.exit(0));`,
 		const second = await jobs({ action: "wait", jobId, timeoutMs: 5000 });
 		assert.match(second.content[0].text, /AFTER_COMPACT/);
 		await jobs({ action: "close", jobId });
+	} finally {
+		if (previousRpc === undefined) delete process.env.PI_SUBAGENT_RPC_CLI;
+		else process.env.PI_SUBAGENT_RPC_CLI = previousRpc;
+	}
+});
+
+test("live RPC 纯 handback 走通 verify、JSON 契约、环境变量注入与多轮续聊", async () => {
+	const handbackRpc = join(dir, "fake-rpc-handback.cjs");
+	fs.writeFileSync(
+		handbackRpc,
+		`const readline=require("node:readline");let turn=0;let messages=[];
+const out=o=>process.stdout.write(JSON.stringify(o)+"\\n");
+const envFlag=process.env.PI_SUBAGENT_HANDBACK||"";
+const hasHandbackTool=process.argv.join(" ").includes("handback");
+const handbackMsg=(args)=>({
+	role:"assistant",
+	content:[{type:"toolCall",id:"hb-"+turn,name:"handback",arguments:args}],
+	usage:{input:2,output:3,totalTokens:5,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},
+	stopReason:"stop",provider:"test",model:"test",api:"test",timestamp:Date.now()
+});
+readline.createInterface({input:process.stdin}).on("line",line=>{
+	let c;try{c=JSON.parse(line)}catch{return}
+	const id=c.id;if(!id)return;
+	if(c.type==="prompt"){
+		turn++;
+		out({id,type:"response",command:"prompt",success:true,data:{disposition:"started"}});
+		messages.push({role:"user",content:c.message,timestamp:Date.now()});
+		if(turn===1){
+			messages.push(handbackMsg({
+				summary:JSON.stringify({turn:1,envFlag,hasHandbackTool}),
+				status:"partial",
+				artifacts:["src/live.ts"],
+				next:"continue turn 2"
+			}));
+		}else{
+			messages.push(handbackMsg({
+				summary:JSON.stringify({turn:2,done:true}),
+				status:"done",
+				artifacts:["src/live.ts","tests/live.test.mjs"]
+			}));
+		}
+		out({type:"message_end",message:messages.at(-1)});
+		out({type:"agent_settled",aborted:false});
+	}
+	else if(c.type==="get_messages")out({id,type:"response",command:"get_messages",success:true,data:{messages}});
+	else if(c.type==="abort"){out({id,type:"response",command:"abort",success:true});out({type:"agent_settled",aborted:true})}
+	else out({id,type:"response",command:c.type,success:true});
+});
+process.on("SIGTERM",()=>process.exit(0));`,
+	);
+	const previousRpc = process.env.PI_SUBAGENT_RPC_CLI;
+	process.env.PI_SUBAGENT_RPC_CLI = handbackRpc;
+	try {
+		const started = await invoke({ agent: "live-handback", background: true, live: true, task: "round 1" });
+		const jobId = /bg-[a-z0-9]+/.exec(started.content[0].text)?.[0];
+		assert.ok(jobId);
+		const first = await jobs({ action: "wait", jobId, timeoutMs: 5000 });
+		assert.match(first.content[0].text, /"turn":1/);
+		assert.match(first.content[0].text, /partial/);
+		assert.match(first.content[0].text, /src\/live\.ts/);
+		assert.match(first.content[0].text, /continue turn 2/);
+		const jobAfterTurn1 = backgroundModule.getBackgroundJob(jobId);
+		assert.equal(jobAfterTurn1.status, "completed");
+		assert.equal(jobAfterTurn1.failureKind, undefined);
+		assert.deepEqual(jobAfterTurn1.result?.structuredOutput, {
+			turn: 1,
+			envFlag: "1",
+			hasHandbackTool: true,
+		});
+		assert.equal(jobAfterTurn1.result?.acceptance?.passed, true);
+		assert.equal(jobAfterTurn1.result?.handback?.status, "partial");
+
+		// 同一 live RPC 会话第二轮续聊再次提交 handback
+		await jobs({ action: "send", jobId, task: "round 2" });
+		const second = await jobs({ action: "wait", jobId, timeoutMs: 5000 });
+		assert.match(second.content[0].text, /"turn":2/);
+		const jobAfterTurn2 = backgroundModule.getBackgroundJob(jobId);
+		assert.equal(jobAfterTurn2.status, "completed");
+		assert.deepEqual(jobAfterTurn2.result?.structuredOutput, { turn: 2, done: true });
+		assert.equal(jobAfterTurn2.result?.handback?.status, "done");
+		assert.equal(jobAfterTurn2.result?.acceptance?.passed, true);
+		await jobs({ action: "close", jobId });
+	} finally {
+		if (previousRpc === undefined) delete process.env.PI_SUBAGENT_RPC_CLI;
+		else process.env.PI_SUBAGENT_RPC_CLI = previousRpc;
+	}
+});
+
+test("live RPC 未调用 handback 或参数非法时按 handback 契约 fail closed", async () => {
+	const badHandbackRpc = join(dir, "fake-rpc-bad-handback.cjs");
+	fs.writeFileSync(
+		badHandbackRpc,
+		`const readline=require("node:readline");let messages=[];
+const out=o=>process.stdout.write(JSON.stringify(o)+"\\n");
+const baseUsage={input:1,output:1,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
+readline.createInterface({input:process.stdin}).on("line",line=>{
+	let c;try{c=JSON.parse(line)}catch{return}
+	const id=c.id;if(!id)return;
+	if(c.type==="prompt"){
+		out({id,type:"response",command:"prompt",success:true,data:{disposition:"started"}});
+		messages.push({role:"user",content:c.message,timestamp:Date.now()});
+		if(String(c.message).includes("invalid-args")){
+			messages.push({
+				role:"assistant",
+				content:[{type:"toolCall",id:"bad-1",name:"handback",arguments:{summary:"",status:"bogus"}}],
+				usage:baseUsage,stopReason:"stop",provider:"test",model:"test",api:"test",timestamp:Date.now()
+			});
+		}else{
+			messages.push({
+				role:"assistant",
+				content:[{type:"text",text:"plain text without handback"}],
+				usage:baseUsage,stopReason:"stop",provider:"test",model:"test",api:"test",timestamp:Date.now()
+			});
+		}
+		out({type:"message_end",message:messages.at(-1)});
+		out({type:"agent_settled",aborted:false});
+	}
+	else if(c.type==="get_messages")out({id,type:"response",command:"get_messages",success:true,data:{messages}});
+	else if(c.type==="abort"){out({id,type:"response",command:"abort",success:true});out({type:"agent_settled",aborted:true})}
+	else out({id,type:"response",command:c.type,success:true});
+});
+process.on("SIGTERM",()=>process.exit(0));`,
+	);
+	const previousRpc = process.env.PI_SUBAGENT_RPC_CLI;
+	process.env.PI_SUBAGENT_RPC_CLI = badHandbackRpc;
+	try {
+		// 1) 未调用 handback
+		const s1 = await invoke({ agent: "live-handback", background: true, live: true, task: "missing" });
+		const id1 = /bg-[a-z0-9]+/.exec(s1.content[0].text)?.[0];
+		assert.ok(id1);
+		const r1 = await jobs({ action: "wait", jobId: id1, timeoutMs: 5000 });
+		assert.match(r1.content[0].text, /未调用 handback/);
+		const j1 = backgroundModule.getBackgroundJob(id1);
+		assert.equal(j1.status, "failed");
+		assert.equal(j1.failureKind, "handback");
+		await jobs({ action: "close", jobId: id1 });
+
+		// 2) 非法 handback 参数
+		const s2 = await invoke({ agent: "live-handback", background: true, live: true, task: "invalid-args" });
+		const id2 = /bg-[a-z0-9]+/.exec(s2.content[0].text)?.[0];
+		assert.ok(id2);
+		const r2 = await jobs({ action: "wait", jobId: id2, timeoutMs: 5000 });
+		assert.match(r2.content[0].text, /handback 参数非法/);
+		const j2 = backgroundModule.getBackgroundJob(id2);
+		assert.equal(j2.status, "failed");
+		assert.equal(j2.failureKind, "handback");
+		await jobs({ action: "close", jobId: id2 });
 	} finally {
 		if (previousRpc === undefined) delete process.env.PI_SUBAGENT_RPC_CLI;
 		else process.env.PI_SUBAGENT_RPC_CLI = previousRpc;
