@@ -47,8 +47,10 @@ import {
 	recordBackgroundWorktree,
 	type BackgroundJob,
 	takeQueuedTask,
+	updateBackgroundProgress,
 } from "./background.js";
 import { notifyBackgroundJob, notifySupervisorQuestion } from "./background-tool.js";
+import { attachParentStatusSink, extractProgressFromResult } from "./live-status.js";
 import { persistResultArtifact, recordRunAudit } from "./post-run.js";
 import { startLiveSession } from "./live-runner.js";
 import { inferWrites } from "./write-lock.js";
@@ -574,6 +576,7 @@ export async function executeSubagent(
 					followUps?: string[];
 				} = {},
 			) => {
+				if (ctx.hasUI && ctx.ui) attachParentStatusSink(ctx.ui);
 				const job = createBackgroundJob(agentName, task, {
 					cwd: options.cwd ?? ctx.cwd,
 					...(options.session ? { sessionId: options.session.id, sessionDir: options.session.dir } : {}),
@@ -596,6 +599,13 @@ export async function executeSubagent(
 					onSupervisorQuestion: ({ questionId, question }: { questionId: string; question: string }) =>
 						notifySupervisorQuestion(pi, job, { questionId, question }),
 				};
+				const onBackgroundUpdate: OnUpdateCallback = (partial) => {
+					const latest = partial.details?.results?.[0];
+					if (!latest) return;
+					const statusText =
+						partial.content?.[0] && "text" in partial.content[0] ? partial.content[0].text : undefined;
+					updateBackgroundProgress(job, extractProgressFromResult(latest, statusText));
+				};
 				job.promise = runSingleAgent(
 					ctx.cwd,
 					agents,
@@ -604,7 +614,7 @@ export async function executeSubagent(
 					options.cwd ?? ctx.cwd,
 					undefined,
 					job.controller.signal,
-					undefined,
+					onBackgroundUpdate,
 					makeDetails("single"),
 					modelConfigs[0],
 					getAgentOutputLimit(agentName),
@@ -732,12 +742,16 @@ export async function executeSubagent(
 						};
 					}
 				}
+				if (ctx.hasUI && ctx.ui) attachParentStatusSink(ctx.ui);
 				const job = createBackgroundJob(selectedAgent, params.task, { cwd: liveCwd, live: true });
 				let turnStartedAt = Date.now();
 				const callbacks = {
 					onRunning: () => {
 						turnStartedAt = Date.now();
 						markBackgroundRunning(job);
+					},
+					onProgress: (progress: Parameters<typeof updateBackgroundProgress>[1]) => {
+						updateBackgroundProgress(job, progress);
 					},
 					onStopped: () => markBackgroundCancelled(job),
 					onResult: async (result: SingleResult) => {

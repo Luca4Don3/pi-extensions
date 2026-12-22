@@ -25,8 +25,9 @@ import {
 } from "./params.js";
 import { renderCall, renderResult } from "./render.js";
 import { executeBackgroundJobs } from "./background-tool.js";
-import { cancelAllBackgroundJobs } from "./background.js";
+import { cancelAllBackgroundJobs, refreshParentLiveStatus } from "./background.js";
 import { stopAllLiveSessions } from "./live-runner.js";
+import { attachParentStatusSink, clearParentStatusSink } from "./live-status.js";
 import {
 	appendMailboxMessage,
 	MAILBOX_JOB_ID_ENV,
@@ -249,6 +250,10 @@ export default function (pi: ExtensionAPI) {
 
 	if (typeof pi.on === "function") {
 		pi.on("session_start", (_event, ctx) => {
+			if (ctx.hasUI && ctx.ui) {
+				attachParentStatusSink(ctx.ui);
+				refreshParentLiveStatus(true);
+			}
 			const upstream = detectUpstreamPiSubagents(undefined, ctx.cwd);
 			if (upstream.found) {
 				ctx.ui.notify(
@@ -265,6 +270,7 @@ export default function (pi: ExtensionAPI) {
 			cancelAllBackgroundJobs();
 			// 等待 live worktree 提交/清理完成，避免进程退出时丢失收尾。
 			await stopAllLiveSessions();
+			clearParentStatusSink();
 		});
 	}
 

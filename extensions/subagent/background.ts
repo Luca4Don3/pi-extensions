@@ -14,6 +14,7 @@ import { compactResultForDetails, compactText, resultOutput } from "./format.js"
 import { isFailedResult, type SingleResult } from "./types.js";
 import { JOB_ID_ENV } from "./env.js";
 import { isLiveSession } from "./live-runner.js";
+import { syncParentLiveStatus, type LiveProgress } from "./live-status.js";
 import { mailboxDirectory } from "./mailbox.js";
 
 export const BACKGROUND_JOB_DIR_ENV = "PI_SUBAGENT_JOB_DIR";
@@ -56,6 +57,8 @@ export interface BackgroundJob {
 	/** live worktree 最终分支。 */
 	worktreeBranch?: string;
 	worktreeMergeCommand?: string;
+	/** 仅驻留内存的实时执行进度（用于父会话实时状态流与 subagent-jobs 展示）。 */
+	liveProgress?: LiveProgress;
 }
 
 export interface MailboxMessage {
@@ -386,11 +389,13 @@ export function createBackgroundJob(
 		controller: new AbortController(),
 		followUps: options.followUps ? [...options.followUps] : [],
 		mailbox: [],
+		liveProgress: { phase: "starting", updatedAt: Date.now() },
 	};
 	// 先注册再清理：续聊复用旧 job 的 sessionDir 时，pruneJobs 才能识别该 sessionDir 正在被共享而不误删。
 	jobs.set(id, job);
 	pruneJobs();
 	persist(job);
+	syncParentLiveStatus(jobs.values(), true);
 	return job;
 }
 
@@ -418,6 +423,7 @@ export function isBackgroundSessionRunning(sessionId: string): boolean {
 function finishPersisted(job: BackgroundJob, status: BackgroundStatus, result?: SingleResult): void {
 	job.status = status;
 	job.finishedAt = Date.now();
+	job.liveProgress = undefined;
 	if (result) {
 		// 仅保留压缩后的 SingleResult，避免 50 个历史 job 长期占用上百 MB 原始消息内存。
 		job.result = compactResultForDetails(result, 3000);
@@ -432,6 +438,25 @@ function finishPersisted(job: BackgroundJob, status: BackgroundStatus, result?: 
 		}
 	}
 	persist(job);
+	syncParentLiveStatus(jobs.values(), true);
+}
+
+/** 更新运行中后台任务的内存态实时进度并节流同步到父会话 UI。 */
+export function updateBackgroundProgress(job: BackgroundJob, patch: Partial<LiveProgress>): void {
+	if (job.status !== "running") return;
+	const next: LiveProgress = {
+		...job.liveProgress,
+		...patch,
+		updatedAt: patch.updatedAt ?? Date.now(),
+	};
+	job.liveProgress = next;
+	syncParentLiveStatus(jobs.values(), false);
+}
+
+/** 强制按当前内存任务表刷新一次父会话实时状态流。 */
+export function refreshParentLiveStatus(force = true): void {
+	ensureLoaded();
+	syncParentLiveStatus(jobs.values(), force);
 }
 
 export function completeBackgroundJob(job: BackgroundJob, result: SingleResult): void {
@@ -461,7 +486,9 @@ export function markBackgroundRunning(job: BackgroundJob): void {
 	job.failureKind = undefined;
 	job.stopReason = undefined;
 	job.artifactPath = undefined;
+	job.liveProgress = { phase: "running", updatedAt: Date.now() };
 	persist(job);
+	syncParentLiveStatus(jobs.values(), true);
 }
 
 export function markBackgroundCancelled(job: BackgroundJob): void {
