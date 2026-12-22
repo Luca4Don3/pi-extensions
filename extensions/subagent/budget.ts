@@ -49,14 +49,23 @@ export function resolveBudget(env: NodeJS.ProcessEnv = process.env): BudgetLimit
 	};
 }
 
-export function usageTokens(usage: Pick<UsageLike, "input" | "output" | "cacheRead" | "cacheWrite">): number {
-	return usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+function finiteNonNegative(value: number): number {
+	return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-/** 把一次子任务的用量累加进预算计数器。 */
+export function usageTokens(usage: Pick<UsageLike, "input" | "output" | "cacheRead" | "cacheWrite">): number {
+	return (
+		finiteNonNegative(usage.input) +
+		finiteNonNegative(usage.output) +
+		finiteNonNegative(usage.cacheRead) +
+		finiteNonNegative(usage.cacheWrite)
+	);
+}
+
+/** 把一次子任务的用量累加进预算计数器；忽略 NaN/非有限数避免预算失效。 */
 export function addUsage(target: BudgetUsage, usage: UsageLike): void {
 	target.tokens += usageTokens(usage);
-	target.costUsd += usage.cost;
+	target.costUsd += finiteNonNegative(usage.cost);
 }
 
 /** 返回超限原因；未超限或未配置预算时返回 undefined。 */

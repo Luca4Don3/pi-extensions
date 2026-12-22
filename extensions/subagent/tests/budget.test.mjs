@@ -45,6 +45,10 @@ test("累加 token 与成本", () => {
 	addUsage(spent, usage);
 	assert.equal(spent.tokens, 72);
 	assert.ok(Math.abs(spent.costUsd - 0.02) < 1e-9);
+	// NaN 不得污染预算计数器
+	addUsage(spent, { input: Number.NaN, output: 0, cacheRead: 0, cacheWrite: 0, cost: Number.NaN });
+	assert.equal(spent.tokens, 72);
+	assert.ok(Number.isFinite(spent.costUsd));
 });
 
 test("达到上限即拒绝，未达到不拒绝", () => {

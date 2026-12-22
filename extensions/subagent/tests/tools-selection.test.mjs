@@ -441,3 +441,53 @@ test("分类器 tripwire 的用量计入预算", async () => {
 		else process.env.PI_SUBAGENT_MAX_COST_USD = previous;
 	}
 });
+
+test("未批准的项目 agent 不会在确认前触发 inputClassifier 调用", async () => {
+	let classified = 0;
+	const r = await tool.execute(
+		"id",
+		{ agent: "classified", task: "normal task", agentScope: "project", confirmProjectAgents: true },
+		undefined,
+		undefined,
+		{
+			...ctx,
+			ui: { confirm: async () => false },
+			modelRegistry: {
+				getModelOfType: () => ({ provider: "test", id: "classifier" }),
+				classify: async () => {
+					classified++;
+					return { stopReason: "stop", answers: { tripwire: { type: "bool", probability: 0 } } };
+				},
+			},
+		},
+	);
+	assert.equal(r.isError, true);
+	assert.equal(classified, 0);
+});
+
+test("chain 展开 {previous} 后重新执行输入护栏", async () => {
+	const secretScript =
+		'console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:"SECRET"}],usage:{input:1},stopReason:"stop"}}));';
+	const restore = withScript(secretScript);
+	try {
+		const r = await tool.execute(
+			"id",
+			{
+				chain: [
+					{ agent: "read-only", task: "step1" },
+					{ agent: "guarded", task: "use: {previous}" },
+				],
+				agentScope: "project",
+				confirmProjectAgents: true,
+			},
+			undefined,
+			undefined,
+			ctx,
+		);
+		assert.equal(r.isError, true);
+		assert.match(r.content[0].text, /Chain stopped before step 2/);
+		assert.match(r.content[0].text, /黑名单/);
+	} finally {
+		restore();
+	}
+});

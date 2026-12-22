@@ -13,7 +13,37 @@ export interface PreloadedFiles {
 
 function isWithinRoot(root: string, target: string): boolean {
 	const rel = path.relative(root, target);
-	return !rel.startsWith("..") && !path.isAbsolute(rel);
+	return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+/** 裁掉末尾不完整的 UTF-8 多字节序列，避免产生 U+FFFD 污染文本和字节计数。 */
+function trimIncompleteUtf8Tail(buf: Buffer): Buffer {
+	if (buf.length === 0) return buf;
+	let i = buf.length - 1;
+	// 回退跳过连续字节 10xxxxxx（最多 3 个）。
+	let cont = 0;
+	while (i >= 0 && cont < 3 && (buf[i] & 0xc0) === 0x80) {
+		i--;
+		cont++;
+	}
+	if (i < 0) return buf.subarray(0, 0);
+	const lead = buf[i];
+	let expected = 1;
+	if ((lead & 0x80) === 0) expected = 1;
+	else if ((lead & 0xe0) === 0xc0) expected = 2;
+	else if ((lead & 0xf0) === 0xe0) expected = 3;
+	else if ((lead & 0xf8) === 0xf0) expected = 4;
+	const actual = buf.length - i;
+	return actual < expected ? buf.subarray(0, i) : buf;
+}
+
+/** 计算比正文中任意连续反引号更长的围栏，防止预读文件闭合代码块注入系统提示。 */
+function codeFenceFor(body: string): string {
+	let maxRun = 2;
+	for (const match of body.matchAll(/`+/g)) {
+		if (match[0].length > maxRun) maxRun = match[0].length;
+	}
+	return "`".repeat(maxRun + 1);
 }
 
 /**
@@ -34,6 +64,7 @@ export async function readDefaultReads(
 	const sections: string[] = [];
 	let remaining = maxTotalBytes;
 	let truncated = false;
+	const realRoot = await fs.promises.realpath(root).catch(() => root);
 
 	for (let index = 0; index < normalizedFiles.length; index++) {
 		const file = normalizedFiles[index];
@@ -44,31 +75,40 @@ export async function readDefaultReads(
 		}
 		try {
 			// 防止 cwd 内 symlink 指向外部；必须通过 realpath 校验并打开真实路径。
-			const realRoot = await fs.promises.realpath(root);
 			const realFile = await fs.promises.realpath(resolved);
 			if (!isWithinRoot(realRoot, realFile)) {
-				missing.push(file);
-				continue;
-			}
-			const stat = await fs.promises.stat(realFile);
-			if (!stat.isFile()) {
 				missing.push(file);
 				continue;
 			}
 			const limit = Math.max(0, Math.min(maxFileBytes, remaining));
 			const handle = await fs.promises.open(realFile, "r");
 			let body: string;
+			let bytesConsumed = 0;
 			try {
+				const stat = await handle.stat();
+				if (!stat.isFile()) {
+					missing.push(file);
+					continue;
+				}
 				const buffer = Buffer.alloc(limit);
-				const { bytesRead } = await handle.read(buffer, 0, limit, 0);
-				body = buffer.subarray(0, bytesRead).toString("utf8");
-				if (stat.size > bytesRead) truncated = true;
+				let offset = 0;
+				while (offset < limit) {
+					const { bytesRead } = await handle.read(buffer, offset, limit - offset, offset);
+					if (bytesRead <= 0) break;
+					offset += bytesRead;
+				}
+				const slice = stat.size > offset ? trimIncompleteUtf8Tail(buffer.subarray(0, offset)) : buffer.subarray(0, offset);
+				bytesConsumed = slice.length;
+				body = slice.toString("utf8");
+				if (stat.size > bytesConsumed) truncated = true;
 			} finally {
 				await handle.close();
 			}
-			remaining -= Buffer.byteLength(body, "utf8");
+			remaining -= bytesConsumed;
 			loaded.push(file);
-			sections.push(`### ${file}\n\n\`\`\`\n${body.trimEnd()}\n\`\`\``);
+			const content = body.trimEnd();
+			const fence = codeFenceFor(content);
+			sections.push(`### ${file}\n\n${fence}\n${content}\n${fence}`);
 			if (remaining <= 0) {
 				if (index < normalizedFiles.length - 1) truncated = true;
 				break;

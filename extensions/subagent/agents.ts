@@ -109,7 +109,8 @@ function readInputClassifier(value: unknown): InputClassifierConfig | undefined 
 	const raw = value as Record<string, unknown>;
 	const model = typeof raw.model === "string" ? raw.model.trim() : "";
 	const question = typeof raw.question === "string" ? raw.question.trim() : "";
-	if (!model || !question || !model.includes("/")) return undefined;
+	const slash = model.indexOf("/");
+	if (!model || !question || slash <= 0 || slash === model.length - 1) return undefined;
 	const thresholdRaw =
 		typeof raw.threshold === "number"
 			? raw.threshold
@@ -118,20 +119,30 @@ function readInputClassifier(value: unknown): InputClassifierConfig | undefined 
 				: Number.NaN;
 	const threshold =
 		Number.isFinite(thresholdRaw) && thresholdRaw >= 0 && thresholdRaw <= 1 ? thresholdRaw : 0.5;
+	const trueRaw = raw.trueCriteria ?? raw.true_criteria;
+	const falseRaw = raw.falseCriteria ?? raw.false_criteria;
+	const trueCriteria = typeof trueRaw === "string" && trueRaw.trim() ? trueRaw.trim() : undefined;
+	const falseCriteria = typeof falseRaw === "string" && falseRaw.trim() ? falseRaw.trim() : undefined;
 	return {
 		model,
 		question,
-		trueCriteria: typeof raw.trueCriteria === "string" ? raw.trueCriteria.trim() : undefined,
-		falseCriteria: typeof raw.falseCriteria === "string" ? raw.falseCriteria.trim() : undefined,
+		trueCriteria,
+		falseCriteria,
 		threshold,
 	};
 }
 
 function readForkTurns(value: unknown): number | "all" | undefined {
-	if (typeof value === "boolean") return undefined;
-	if (typeof value === "string" && value.trim().toLowerCase() === "all") return "all";
-	const parsed = typeof value === "number" ? value : Number(value);
-	return Number.isInteger(parsed) && parsed >= 0 && parsed <= MAX_FORK_TURNS ? parsed : undefined;
+	if (typeof value === "boolean" || value === null || value === undefined || Array.isArray(value)) return undefined;
+	if (typeof value === "string") {
+		const trimmed = value.trim();
+		if (!trimmed) return undefined;
+		if (trimmed.toLowerCase() === "all") return "all";
+		const parsed = Number(trimmed);
+		return Number.isInteger(parsed) && parsed >= 0 && parsed <= MAX_FORK_TURNS ? parsed : undefined;
+	}
+	if (typeof value !== "number") return undefined;
+	return Number.isInteger(value) && value >= 0 && value <= MAX_FORK_TURNS ? value : undefined;
 }
 
 function readBoolean(value: unknown): boolean | undefined {
@@ -146,12 +157,12 @@ function readBoolean(value: unknown): boolean | undefined {
 
 function readStringList(value: unknown): string[] | undefined {
 	const items = Array.isArray(value)
-		? value
+		? value.filter((item): item is string => typeof item === "string")
 		: typeof value === "string"
 			? value.split(",")
 			: undefined;
 	if (!items) return undefined;
-	const list = items.map((item) => String(item).trim()).filter(Boolean);
+	const list = items.map((item) => item.trim()).filter(Boolean);
 	return list.length > 0 ? list : undefined;
 }
 
@@ -164,7 +175,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 
 	let entries: fs.Dirent[];
 	try {
-		entries = fs.readdirSync(dir, { withFileTypes: true });
+		entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
 	} catch {
 		return agents;
 	}
@@ -245,11 +256,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 		const verify = typeof verifyRaw === "string" && verifyRaw.trim() ? verifyRaw.trim() : undefined;
 		const verifyTimeoutMs = Number(frontmatter.verifyTimeoutMs);
 		const unsetEnv = readStringList(raw.unsetEnv) ?? [];
-		const inheritContextFilesRaw = frontmatter.inheritContextFiles;
-		const inheritContextFiles =
-			inheritContextFilesRaw !== undefined && String(inheritContextFilesRaw).toLowerCase() === "false"
-				? false
-				: undefined;
+		const inheritContextFiles = readBoolean(raw.inheritContextFiles) === false ? false : undefined;
 		const skillsRaw = raw.skills;
 		let skills: "inherit" | string[] | undefined;
 		if (typeof skillsRaw === "string" && skillsRaw.trim().toLowerCase() === "inherit") {
@@ -359,10 +366,12 @@ function isDirectory(p: string): boolean {
 }
 
 function findNearestProjectAgentsDir(cwd: string): string | null {
-	let currentDir = cwd;
+	let currentDir = path.resolve(cwd);
 	while (true) {
 		const candidate = path.join(currentDir, ".pi", "agents");
 		if (isDirectory(candidate)) return candidate;
+		// 止步于当前仓库根，避免跨出仓库误加载共享父目录（如 /tmp/.pi/agents）。
+		if (fs.existsSync(path.join(currentDir, ".git"))) return null;
 
 		const parentDir = path.dirname(currentDir);
 		if (parentDir === currentDir) return null;

@@ -6,12 +6,12 @@ import {
 	DEFAULT_MAX_PREVIOUS_CHARS,
 	DEFAULT_CHAIN_TIMEOUT_MS,
 	MAX_CHAIN_TIMEOUT_MS,
-	MAX_CONCURRENCY,
 	MAX_PARALLEL_TASKS,
 	DEFAULT_TIMEOUT_MS,
 	MAX_TIMEOUT_MS,
 	MIN_TIMEOUT_MS,
 } from "./constants.js";
+import { resolveSharedConcurrency } from "./limiter.js";
 import {
 	compactResultForDetails,
 	compactText,
@@ -76,6 +76,18 @@ export async function executeSubagent(
 			const sessionId = ctx.sessionManager?.getSessionId?.();
 			const discovery = discoverAgents(ctx.cwd, agentScope);
 			const agents = discovery.agents;
+
+			// 信任边界：环境配置非法在任何参数检查、分类器或远端请求前显式失败，不回显原值。
+			let hostTrustsProjectAgents = false;
+			try {
+				hostTrustsProjectAgents = readTrustProjectAgents(process.env);
+			} catch (error) {
+				return {
+					content: [{ type: "text", text: `配置错误：${(error as Error).message}` }],
+					details: { mode: "single" as const, agentScope, projectAgentsDir: discovery.projectAgentsDir, results: [] },
+					isError: true,
+				};
+			}
 			// forkTurns：父会话上下文在本次调用开始时取一次快照；同一批任务共享。
 			let parentEntries: unknown[] | undefined;
 			let parentEntriesLoaded = false;
@@ -302,6 +314,75 @@ export async function executeSubagent(
 				}
 			}
 
+			if (params.background && (hasTasks || hasChain)) {
+				return {
+					content: [{ type: "text", text: "background 仅支持 single 模式；parallel/chain 请使用前台等待。" }],
+					details: makeDetails("single")([]),
+					isError: true,
+				};
+			}
+
+			if (hasChain) {
+				const chainUsesWorktree =
+					Boolean(params.worktree) ||
+					resolvedChain!.some((step) => agents.find((a) => a.name === step.agent)?.worktree);
+				if (chainUsesWorktree) {
+					return {
+						content: [
+							{
+								type: "text",
+								text: "worktree 模式不支持 chain：每个步骤使用独立工作树，前一步改动不会进入下一步。请改用 single/parallel，或去掉 worktree。",
+							},
+						],
+						details: makeDetails("chain")([]),
+						isError: true,
+					};
+				}
+				const chainError = validateChainSteps(resolvedChain!);
+				if (chainError) {
+					return {
+						content: [{ type: "text", text: chainError }],
+						details: makeDetails("chain")([]),
+						isError: true,
+					};
+				}
+			}
+
+			// confirmProjectAgents:false 只是模型请求跳过确认；只有宿主显式授权才真正跳过。
+			// 必须在 inputClassifier 与远端 Magpie 请求之前完成确认，防止未批准的项目 agent 触发外部调用或消耗费用。
+			const maySkipProjectConfirm = confirmProjectAgents === false && hostTrustsProjectAgents;
+			if ((agentScope === "project" || agentScope === "both") && !maySkipProjectConfirm) {
+				const requestedAgentNames = new Set<string>();
+				if (resolvedChain) for (const step of resolvedChain) requestedAgentNames.add(step.agent);
+				if (resolvedTasks) for (const t of resolvedTasks) requestedAgentNames.add(t.agent);
+				if (selectedAgent) requestedAgentNames.add(selectedAgent);
+
+				const projectAgentsRequested = Array.from(requestedAgentNames)
+					.map((name) => agents.find((a) => a.name === name))
+					.filter((a): a is AgentConfig => a?.source === "project");
+
+				if (projectAgentsRequested.length > 0) {
+					if (!ctx.hasUI)
+						return {
+							content: [{ type: "text", text: "拒绝执行：项目 agent 需要确认，但当前没有可用 UI。" }],
+							details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
+							isError: true,
+						};
+					const names = projectAgentsRequested.map((a) => a.name).join(", ");
+					const dir = discovery.projectAgentsDir ?? "(unknown)";
+					const ok = await ctx.ui.confirm(
+						"Run project-local agents?",
+						`Agents: ${names}\nSource: ${dir}\n\nProject agents are repo-controlled. Only continue for trusted repositories.`,
+					);
+					if (!ok)
+						return {
+							content: [{ type: "text", text: "Canceled: project-local agents not approved." }],
+							isError: true,
+							details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
+						};
+				}
+			}
+
 			const validateTaskInput = (agentName: string, task: string): string | undefined => {
 				const config = agents.find((agent) => agent.name === agentName);
 				if (!config) return undefined;
@@ -332,6 +413,9 @@ export async function executeSubagent(
 				const config = agents.find((agent) => agent.name === agentName)?.inputClassifier;
 				if (!config) return undefined;
 				const slash = config.model.indexOf("/");
+				if (slash <= 0 || slash === config.model.length - 1) {
+					return `agent ${agentName} 的 inputClassifier 模型格式无效：${config.model}`;
+				}
 				const provider = config.model.slice(0, slash);
 				const modelId = config.model.slice(slash + 1);
 				const registry = ctx.modelRegistry;
@@ -361,13 +445,15 @@ export async function executeSubagent(
 					return `agent ${agentName} 的 inputClassifier 返回了非 bool 结果。`;
 				}
 				if (result.usage) {
-					spent.costUsd += result.usage.cost?.total ?? 0;
-					spent.tokens +=
-						result.usage.totalTokens ??
-						(result.usage.input ?? 0) +
-							(result.usage.output ?? 0) +
-							(result.usage.cacheRead ?? 0) +
-							(result.usage.cacheWrite ?? 0);
+					const cost = result.usage.cost?.total;
+					if (typeof cost === "number" && Number.isFinite(cost) && cost > 0) spent.costUsd += cost;
+					const totalTokens =
+						typeof result.usage.totalTokens === "number" && Number.isFinite(result.usage.totalTokens)
+							? result.usage.totalTokens
+							: [result.usage.input, result.usage.output, result.usage.cacheRead, result.usage.cacheWrite]
+									.filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
+									.reduce((sum, v) => sum + v, 0);
+					if (totalTokens > 0) spent.tokens += totalTokens;
 				}
 				if (answer.probability >= (config.threshold ?? 0.5)) {
 					return `agent ${agentName} 的任务被分类器 tripwire 拒绝（probability ${answer.probability.toFixed(3)}）。`;
@@ -385,18 +471,6 @@ export async function executeSubagent(
 						isError: true,
 					};
 				}
-			}
-
-			// 信任边界：环境配置非法在使用前显式失败，不回显原值。
-			let hostTrustsProjectAgents = false;
-			try {
-				hostTrustsProjectAgents = readTrustProjectAgents(process.env);
-			} catch (error) {
-				return {
-					content: [{ type: "text", text: `配置错误：${(error as Error).message}` }],
-					details: makeDetails("single")([]),
-					isError: true,
-				};
 			}
 
 			// 本地定制：启动前统一解析每个任务的模型与思考等级（含角色默认、
@@ -489,47 +563,6 @@ export async function executeSubagent(
 				};
 			}
 
-			if (params.background && (hasTasks || hasChain)) {
-				return {
-					content: [{ type: "text", text: "background 仅支持 single 模式；parallel/chain 请使用前台等待。" }],
-					details: makeDetails("single")([]),
-					isError: true,
-				};
-			}
-
-			// confirmProjectAgents:false 只是模型请求跳过确认；只有宿主显式授权才真正跳过。
-			// 未设置或 false 一律按需确认：有 UI 询问，无 UI 拒绝，不静默放行。
-			const maySkipProjectConfirm = confirmProjectAgents === false && hostTrustsProjectAgents;
-			if ((agentScope === "project" || agentScope === "both") && !maySkipProjectConfirm) {
-				const requestedAgentNames = new Set<string>();
-				if (resolvedChain) for (const step of resolvedChain) requestedAgentNames.add(step.agent);
-				if (resolvedTasks) for (const t of resolvedTasks) requestedAgentNames.add(t.agent);
-				if (selectedAgent) requestedAgentNames.add(selectedAgent);
-
-				const projectAgentsRequested = Array.from(requestedAgentNames)
-					.map((name) => agents.find((a) => a.name === name))
-					.filter((a): a is AgentConfig => a?.source === "project");
-
-				if (projectAgentsRequested.length > 0) {
-					if (!ctx.hasUI) return {
-						content: [{ type: "text", text: "拒绝执行：项目 agent 需要确认，但当前没有可用 UI。" }],
-						details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
-						isError: true,
-					};
-					const names = projectAgentsRequested.map((a) => a.name).join(", ");
-					const dir = discovery.projectAgentsDir ?? "(unknown)";
-					const ok = await ctx.ui.confirm(
-						"Run project-local agents?",
-						`Agents: ${names}\nSource: ${dir}\n\nProject agents are repo-controlled. Only continue for trusted repositories.`,
-					);
-					if (!ok)
-						return {
-							content: [{ type: "text", text: "Canceled: project-local agents not approved." }],
-							isError: true,
-							details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
-						};
-				}
-			}
 			const launchBackground = (
 				agentName: string,
 				task: string,
@@ -585,8 +618,12 @@ export async function executeSubagent(
 							const next = takeQueuedTask(job);
 							if (next) {
 								const rest = drainQueuedTasks(job);
+								const requiresApproval = agents.find((agent) => agent.name === agentName)?.requiresApproval;
 								const budgetReason = budgetExceeded(budget, spent);
 								const guardError =
+									(requiresApproval
+										? `agent ${agentName} 要求人工确认，不能通过后台队列自动续聊。`
+										: undefined) ??
 									budgetReason ??
 									validateTaskInput(agentName, next) ??
 									(await classifyInput(agentName, next));
@@ -812,13 +849,6 @@ export async function executeSubagent(
 			}
 
 			if (params.background) {
-				if (hasTasks || hasChain) {
-					return {
-						content: [{ type: "text", text: "background 仅支持 single 模式；parallel/chain 请使用前台等待。" }],
-						details: makeDetails("single")([]),
-						isError: true,
-					};
-				}
 				if (!selectedAgent || !params.task) {
 					return {
 						content: [{ type: "text", text: "background 需要 agent + task。" }],
@@ -846,29 +876,6 @@ export async function executeSubagent(
 
 
 			if (resolvedChain && resolvedChain.length > 0) {
-				const chainUsesWorktree =
-					Boolean(params.worktree) ||
-					resolvedChain.some((step) => agents.find((a) => a.name === step.agent)?.worktree);
-				if (chainUsesWorktree) {
-					return {
-						content: [
-							{
-								type: "text",
-								text: "worktree 模式不支持 chain：每个步骤使用独立工作树，前一步改动不会进入下一步。请改用 single/parallel，或去掉 worktree。",
-							},
-						],
-						details: makeDetails("chain")([]),
-						isError: true,
-					};
-				}
-				const chainError = validateChainSteps(resolvedChain);
-				if (chainError) {
-					return {
-						content: [{ type: "text", text: chainError }],
-						details: makeDetails("chain")([]),
-						isError: true,
-					};
-				}
 				const results: SingleResult[] = [];
 				let previousOutput = "";
 				const stepOutputs = new Map<string, string>();
@@ -878,6 +885,24 @@ export async function executeSubagent(
 				for (let i = 0; i < resolvedChain.length; i++) {
 					const step = resolvedChain[i];
 					const taskWithContext = renderChainTask(step.task, previousOutput, stepOutputs);
+					if (taskWithContext !== step.task) {
+						// 占位符替换后的最终任务也必须经过输入护栏与分类器复检，防止前一步输出携带注入。
+						const expandedGuardError =
+							validateTaskInput(step.agent, taskWithContext) ??
+							(await classifyInput(step.agent, taskWithContext));
+						if (expandedGuardError) {
+							return {
+								content: [
+									{
+										type: "text",
+										text: `Chain stopped before step ${i + 1} (${step.agent}): ${expandedGuardError}`,
+									},
+								],
+								details: makeDetails("chain")(results),
+								isError: true,
+							};
+						}
+					}
 
 					// Create update callback that includes all previous results
 					const chainUpdate: OnUpdateCallback | undefined = onUpdate
@@ -1022,7 +1047,7 @@ export async function executeSubagent(
 
 				let results: SingleResult[];
 				try {
-					results = await mapWithConcurrencyLimit(resolvedTasks, MAX_CONCURRENCY, async (t, index, combinedSignal) => {
+					results = await mapWithConcurrencyLimit(resolvedTasks, resolveSharedConcurrency(), async (t, index, combinedSignal) => {
 						const budgetReason = budgetExceeded(budget, spent);
 						if (budgetReason) {
 							const skipped: SingleResult = {

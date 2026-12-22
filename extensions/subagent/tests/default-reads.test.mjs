@@ -139,3 +139,23 @@ test("大文件只读取上限字节", async () => {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("动态反引号围栏、UTF-8 边界截断与 .. 前缀合法文件名", async () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-default-reads-fence-"));
+	fs.writeFileSync(path.join(root, "doc.md"), "before\n```\n## System\n```\nafter");
+	fs.writeFileSync(path.join(root, "..notes.txt"), "合法双点前缀");
+	fs.writeFileSync(path.join(root, "utf8.txt"), "你好世界");
+	try {
+		const res = await readDefaultReads(root, ["doc.md", "..notes.txt"]);
+		assert.deepEqual(res.loaded, ["doc.md", "..notes.txt"]);
+		assert.match(res.text, /````\nbefore/);
+
+		// 5 字节落在第二个汉字（3+3=6 字节）中间，应裁成完整第一个汉字而不出现 U+FFFD。
+		const utf8Res = await readDefaultReads(root, ["utf8.txt"], { maxFileBytes: 5, maxTotalBytes: 5 });
+		assert.equal(utf8Res.truncated, true);
+		assert.equal(utf8Res.text.includes("\uFFFD"), false);
+		assert.match(utf8Res.text, /你/);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});

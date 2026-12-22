@@ -80,8 +80,6 @@ function trimToBudget(
 		if (entry.block.length > remaining) {
 			if (remaining > entry.header.length) {
 				kept.unshift(`${entry.header}${sliceTailSafe(entry.text, remaining - entry.header.length)}`);
-			} else {
-				kept.unshift(sliceTailSafe(entry.block, remaining));
 			}
 			used = maxChars;
 			truncated = true;
