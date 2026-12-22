@@ -49,9 +49,11 @@ function nearestPackageName(start: string): string | undefined {
 	return undefined;
 }
 
+const BUNFS_RE = /^(\/\$bunfs\/root\/|[a-z]:[/\\]~bun[/\\])/i;
+
 /** `argv[1]` 是可确认的 Pi 入口时返回其绝对路径，否则返回 undefined。 */
 export function piEntryPath(script: string | undefined): string | undefined {
-	if (!script || script.startsWith("/$bunfs/root/")) return undefined;
+	if (!script || BUNFS_RE.test(script)) return undefined;
 	if (!fs.existsSync(script)) return undefined;
 	const resolved = realpathSafe(script).replace(/\\/g, "/");
 	if (resolved.includes(`/node_modules/${PI_PACKAGE}/`)) return resolved;
@@ -59,8 +61,17 @@ export function piEntryPath(script: string | undefined): string | undefined {
 	return undefined;
 }
 
-function isGenericRuntime(): boolean {
-	return /^(node|bun)(\.exe)?$/i.test(path.basename(process.execPath));
+/** 仅当当前进程可正向确认为独立 Pi 二进制（如 `pi` 或 Bun 打包单文件）时返回 true。 */
+function isStandalonePiBinary(
+	execPath: string = process.execPath,
+	argv1: string | undefined = process.argv[1],
+): boolean {
+	if (/^pi(\.exe)?$/i.test(path.basename(execPath))) return true;
+	return Boolean(argv1 && BUNFS_RE.test(argv1));
+}
+
+function defaultPiCommand(platform: NodeJS.Platform = process.platform): string {
+	return platform === "win32" ? "pi.cmd" : "pi";
 }
 
 function hostCliScript(): string | undefined {
@@ -83,21 +94,23 @@ export function resolvePiInvocation(
 	const configured = env[PI_CLI_ENV]?.trim();
 	if (configured) {
 		return SCRIPT_EXTENSIONS.test(configured)
-			? { command: process.execPath, args: [path.resolve(configured), ...args] }
+			? { command: isStandalonePiBinary() ? "node" : process.execPath, args: [path.resolve(configured), ...args] }
 			: { command: configured, args };
 	}
 	const entry = piEntryPath(process.argv[1]);
 	if (entry) return { command: process.execPath, args: [entry, ...args] };
-	if (!isGenericRuntime()) return { command: process.execPath, args };
+	if (isStandalonePiBinary()) return { command: process.execPath, args };
 	const script = hostCliScript();
 	if (script) return { command: process.execPath, args: [script, ...args] };
-	return { command: "pi", args };
+	return { command: defaultPiCommand(), args };
 }
 
 /** live（RpcClient）子进程：返回要交给 node 的 CLI 脚本绝对路径。 */
 export function resolvePiCliPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
-	const configured = env[PI_RPC_CLI_ENV]?.trim() || env[PI_CLI_ENV]?.trim();
-	if (configured && SCRIPT_EXTENSIONS.test(configured)) return path.resolve(configured);
+	const rpcConfigured = env[PI_RPC_CLI_ENV]?.trim();
+	if (rpcConfigured) return path.resolve(rpcConfigured);
+	const cliConfigured = env[PI_CLI_ENV]?.trim();
+	if (cliConfigured && SCRIPT_EXTENSIONS.test(cliConfigured)) return path.resolve(cliConfigured);
 	const entry = piEntryPath(process.argv[1]);
 	if (entry) return entry;
 	return hostCliScript();
@@ -119,13 +132,13 @@ export function describePiCli(env: NodeJS.ProcessEnv = process.env): {
 	} else if (entry) {
 		source = "argv[1]（Pi 包内入口）";
 		command = `${process.execPath} ${entry}`;
-	} else if (!isGenericRuntime()) {
+	} else if (isStandalonePiBinary()) {
 		source = "Pi 二进制（process.execPath）";
 		command = process.execPath;
 	} else {
 		const script = hostCliScript();
 		source = script ? "宿主安装目录的 CLI bundle" : "PATH 中的 pi";
-		command = script ? `${process.execPath} ${script}` : "pi";
+		command = script ? `${process.execPath} ${script}` : defaultPiCommand();
 	}
 	return {
 		subagent: `${command}（${source}）`,

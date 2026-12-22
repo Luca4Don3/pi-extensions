@@ -33,3 +33,15 @@ test("没有 message 的错误也不会打印 undefined", () => {
 	assert.match(message, /无法启动 pi/);
 	assert.doesNotMatch(message, /undefined/);
 });
+
+test("cwd 不存在时区分工作目录错误且不泄露原始路径", () => {
+	const missingCwd = "/nonexistent-secret-dir-for-spawn-failure-test/private-path";
+	const message = describeSpawnFailure(
+		Object.assign(new Error("spawn pi ENOENT"), { code: "ENOENT" }),
+		"pi",
+		missingCwd,
+	);
+	assert.match(message, /工作目录不存在/);
+	assert.doesNotMatch(message, /找不到可执行文件/);
+	assert.doesNotMatch(message, /private-path/);
+});

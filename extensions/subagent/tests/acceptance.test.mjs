@@ -25,6 +25,14 @@ test("shellInvocation 按平台包装命令", () => {
 		command: "cmd.exe",
 		args: ["/d", "/s", "/c", "npm test"],
 	});
+	assert.deepEqual(shellInvocation("npm test", "linux", ["SECRET_KEY", "BAD;KEY"]), {
+		command: "sh",
+		args: ["-c", "unset SECRET_KEY 2>/dev/null; npm test"],
+	});
+	assert.deepEqual(shellInvocation("npm test", "win32", ["SECRET_KEY"]), {
+		command: "cmd.exe",
+		args: ["/d", "/s", "/c", 'set "SECRET_KEY=" & npm test'],
+	});
 });
 
 test("resolveAcceptanceTimeout 使用默认值并夹取范围", () => {
