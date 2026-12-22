@@ -61,9 +61,13 @@ export function detectUpstreamPiSubagents(
 		if (match) return { found: true, source: `${file}: packages (${match})` };
 	}
 
-	const extensionManifest = path.join(agentDir, "extensions", "subagent", "package.json");
-	if (packageName(extensionManifest) === "pi-subagents") {
-		return { found: true, source: extensionManifest };
+	for (const extensionManifest of [
+		path.join(agentDir, "extensions", "subagent", "package.json"),
+		path.join(agentDir, "extensions", "pi-subagents", "package.json"),
+	]) {
+		if (packageName(extensionManifest) === "pi-subagents") {
+			return { found: true, source: extensionManifest };
+		}
 	}
 	const npmManifest = path.join(agentDir, "npm", "node_modules", "pi-subagents", "package.json");
 	if (packageName(npmManifest) === "pi-subagents") {

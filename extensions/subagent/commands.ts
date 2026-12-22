@@ -3,15 +3,22 @@ import { discoverAgents } from "./agents.js";
 import { ARTIFACT_MAX_AGE_DAYS_ENV, artifactMaxAgeMs, artifactRoot } from "./artifact.js";
 import { MAX_COST_ENV, MAX_TOKENS_ENV, resolveBudget } from "./budget.js";
 import { collectArtifactStats, collectWorktreeStats, formatDoctorReport } from "./doctor.js";
-import { SKIP_ACCEPTANCE_ENV, readSubagentDepth, resolveMaxDepth } from "./env.js";
+import {
+	SKIP_ACCEPTANCE_ENV,
+	TRUST_PROJECT_AGENTS_ENV,
+	readSubagentDepth,
+	readTrustProjectAgents,
+	resolveMaxDepth,
+} from "./env.js";
 import { MAX_CONCURRENCY_ENV, resolveSharedConcurrency, sharedLimiter } from "./limiter.js";
 import { collectAuditRecords, formatAuditSummary, summarizeAudit } from "./audit-report.js";
 import { listBackgroundJobs } from "./background.js";
 import { formatJobTree } from "./background-tool.js";
 import { lintAgents } from "./lint.js";
 import { MAGPIE_ROUTING_ENV, magpieRoutingEnabled, readMagpieSubagentSettings } from "./magpie-config.js";
+import { fetchRemoteMagpieModels, readMagpieRemoteConfig } from "./magpie-remote.js";
 import { checkModel } from "./model-check.js";
-import { MODEL_SCOPE_ENV, resolveModelScope } from "./model-scope.js";
+import { MODEL_SCOPE_ENV, isModelAllowed, resolveModelScope } from "./model-scope.js";
 import { describePiCli } from "./pi-cli.js";
 import { detectUpstreamPiSubagents } from "./upstream.js";
 
@@ -45,13 +52,44 @@ export function registerDoctorCommand(pi: ExtensionAPI): void {
 			const magpieSettings = magpieEnabled ? readMagpieSubagentSettings() : undefined;
 			const registryModels = ctx.modelRegistry?.getAll?.() ?? [];
 			const candidates = registryModels.map((model) => ({ provider: model.provider, id: model.id }));
-			if (candidates.length > 0) {
-				for (const agent of discovery.agents) {
-					const agentModel = agent.model?.trim();
-					if (!agentModel || agentModel.toLowerCase() === "inherit") continue;
+			if (candidates.length > 0 && magpieEnabled) {
+				const known = new Set(candidates.map((entry) => `${entry.provider}/${entry.id}`.toLowerCase()));
+				const needsRemote = discovery.agents.some((agent) => {
+					const m = agent.model?.trim();
+					return Boolean(m && m.toLowerCase().startsWith("magpie/") && !known.has(m.toLowerCase()));
+				});
+				if (needsRemote) {
+					const remote = readMagpieRemoteConfig();
+					if (remote) {
+						const ids = await fetchRemoteMagpieModels(remote);
+						for (const id of ids) {
+							const key = `magpie/${id}`.toLowerCase();
+							if (known.has(key)) continue;
+							known.add(key);
+							candidates.push({ provider: "magpie", id });
+						}
+					}
+				}
+			}
+			for (const agent of discovery.agents) {
+				const agentModel = agent.model?.trim();
+				if (!agentModel || agentModel.toLowerCase() === "inherit") continue;
+				if (candidates.length > 0) {
 					const check = checkModel(agentModel, candidates);
 					if (!check.ok) issues.push({ agent: agent.name, message: check.message ?? "模型不可用" });
 				}
+				if (modelScope && !isModelAllowed(agentModel, modelScope)) {
+					issues.push({
+						agent: agent.name,
+						message: `模型 ${agentModel} 不在 ${MODEL_SCOPE_ENV} 允许范围内`,
+					});
+				}
+			}
+			let trustEffective: string;
+			try {
+				trustEffective = readTrustProjectAgents(process.env) ? "允许跳过项目确认" : "需要项目确认";
+			} catch (error) {
+				trustEffective = `非法配置：${(error as Error).message}`;
 			}
 			const report = formatDoctorReport({
 				cwd: ctx.cwd,
@@ -115,6 +153,11 @@ export function registerDoctorCommand(pi: ExtensionAPI): void {
 						effective: magpieEnabled ? "开启" : "关闭（默认）",
 					},
 					{
+						key: TRUST_PROJECT_AGENTS_ENV,
+						raw: process.env[TRUST_PROJECT_AGENTS_ENV],
+						effective: trustEffective,
+					},
+					{
 						key: SKIP_ACCEPTANCE_ENV,
 						raw: process.env[SKIP_ACCEPTANCE_ENV],
 						effective: process.env[SKIP_ACCEPTANCE_ENV] === "true" ? "允许跳过验收" : "不允许",
@@ -130,7 +173,7 @@ export function registerAuditCommand(pi: ExtensionAPI): void {
 	pi.registerCommand("subagent-audit", {
 		description: "汇总最近 N 天的 subagent 审计记录（默认 7 天）",
 		handler: async (args, ctx) => {
-			const parsed = Number.parseInt(args.trim(), 10);
+			const parsed = Number.parseInt((args ?? "").trim(), 10);
 			const days = Math.max(1, Math.min(90, Number.isFinite(parsed) ? parsed : 7));
 			const { records, sessions } = await collectAuditRecords(artifactRoot(), days);
 			ctx.ui.notify(formatAuditSummary(summarizeAudit(records, { days, sessions })), "info");

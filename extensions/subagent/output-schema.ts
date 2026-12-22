@@ -50,6 +50,22 @@ function typeMatches(value: unknown, type: JsonSchema["type"]): boolean {
 	return typeof type === "string" ? singleTypeMatches(value, type) : false;
 }
 
+function jsonDeepEqual(a: unknown, b: unknown): boolean {
+	if (Object.is(a, b)) return true;
+	if (typeof a !== typeof b || a === null || b === null) return false;
+	if (Array.isArray(a) || Array.isArray(b)) {
+		if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+		return a.every((item, index) => jsonDeepEqual(item, b[index]));
+	}
+	if (isObject(a) && isObject(b)) {
+		const keysA = Object.keys(a);
+		const keysB = Object.keys(b);
+		if (keysA.length !== keysB.length) return false;
+		return keysA.every((key) => Object.hasOwn(b, key) && jsonDeepEqual(a[key], b[key]));
+	}
+	return false;
+}
+
 /** 校验并返回错误列表；空数组表示通过。 */
 export function validateAgainstSchema(value: unknown, schema: JsonSchema, at = "$"): string[] {
 	if (!isObject(schema as unknown)) return [`${at}: 非法 schema`];
@@ -59,7 +75,7 @@ export function validateAgainstSchema(value: unknown, schema: JsonSchema, at = "
 		errors.push(`${at}: 期望 ${expected}`);
 		return errors;
 	}
-	if (Array.isArray(schema.enum) && !schema.enum.some((item) => JSON.stringify(item) === JSON.stringify(value))) {
+	if (Array.isArray(schema.enum) && !schema.enum.some((item) => jsonDeepEqual(item, value))) {
 		errors.push(`${at}: 不在 enum 中`);
 	}
 	if (typeof value === "string") {
@@ -70,7 +86,7 @@ export function validateAgainstSchema(value: unknown, schema: JsonSchema, at = "
 		if (typeof schema.minimum === "number" && value < schema.minimum) errors.push(`${at}: 小于 ${schema.minimum}`);
 		if (typeof schema.maximum === "number" && value > schema.maximum) errors.push(`${at}: 大于 ${schema.maximum}`);
 	}
-	if (Array.isArray(value) && isObject(schema.items)) {
+	if (Array.isArray(value) && schema.items !== undefined) {
 		value.forEach((item, index) => errors.push(...validateAgainstSchema(item, schema.items!, `${at}[${index}]`)));
 	}
 	if (isObject(value)) {
@@ -83,7 +99,7 @@ export function validateAgainstSchema(value: unknown, schema: JsonSchema, at = "
 		}
 		if (isObject(schema.properties)) {
 			for (const [key, child] of Object.entries(schema.properties)) {
-				if (Object.hasOwn(value, key) && isObject(child)) {
+				if (Object.hasOwn(value, key) && child !== undefined) {
 					errors.push(...validateAgainstSchema(value[key], child as JsonSchema, `${at}.${key}`));
 				}
 			}
@@ -100,7 +116,7 @@ export function validateAgainstSchema(value: unknown, schema: JsonSchema, at = "
 
 function isWithinRoot(root: string, target: string): boolean {
 	const rel = path.relative(root, target);
-	return !rel.startsWith("..") && !path.isAbsolute(rel);
+	return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 /** 读取 schema：以 `{` 开头视为内联 JSON，否则按 cwd 相对路径读取。 */

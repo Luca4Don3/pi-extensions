@@ -113,18 +113,32 @@ export async function collectArtifactStats(root: string): Promise<DoctorArtifact
 	return stats;
 }
 
+function formatAge(ms: number): string {
+	if (ms < 60_000) return `${Math.max(1, Math.round(ms / 1000))} 秒`;
+	if (ms < 3_600_000) return `${Math.round(ms / 60_000)} 分钟`;
+	if (ms < 86_400_000) return `${(ms / 3_600_000).toFixed(1)} 小时`;
+	return `${(ms / 86_400_000).toFixed(1)} 天`;
+}
+
 function formatAgent(agent: AgentConfig, builtinNames: readonly string[] = []): string {
 	const parts = [`- ${agent.name} (${agent.source})`];
 	if (agent.model) parts.push(`model=${agent.model}`);
-	if (agent.tools === undefined) parts.push("tools=继承默认（不含 codemode）");
-	else if (agent.tools.length === 0) parts.push("tools=none");
+	if (agent.tools === undefined) {
+		parts.push(agent.codemode === true ? "tools=继承默认（含 codemode）" : "tools=继承默认（不含 codemode）");
+	} else if (agent.tools.length === 0) parts.push("tools=none");
 	else parts.push(`tools=${agent.tools.join(",")}`);
 	if (agent.allowedSubagents?.length) parts.push(`allowed=${agent.allowedSubagents.join(",")}`);
 	if (agent.verify) parts.push(`verify="${agent.verify}"`);
 	if (agent.verifyTimeoutMs) parts.push(`verifyTimeoutMs=${agent.verifyTimeoutMs}`);
 	if (agent.timeoutMs) parts.push(`timeoutMs=${agent.timeoutMs}`);
+	if (agent.maxTurns) parts.push(`maxTurns=${agent.maxTurns}`);
+	if (agent.maxConcurrency) parts.push(`maxConcurrency=${agent.maxConcurrency}`);
 	if (agent.tags?.length) parts.push(`tags=${agent.tags.join(",")}`);
 	if (agent.writes !== undefined) parts.push(`writes=${agent.writes}`);
+	if (agent.worktree !== undefined) parts.push(`worktree=${agent.worktree}`);
+	if (agent.output) parts.push(`output=${agent.output}${agent.outputSchema ? "(schema)" : ""}`);
+	if (agent.defaultReads?.length) parts.push(`defaultReads=${agent.defaultReads.length}`);
+	if (agent.unsetEnv?.length) parts.push(`unsetEnv=${agent.unsetEnv.length}`);
 	if (agent.codemode !== undefined) parts.push(`codemode=${agent.codemode ? "on" : "off"}`);
 	if (agent.forkTurns !== undefined) parts.push(`forkTurns=${agent.forkTurns}`);
 	if (agent.disallowedTools?.length) parts.push(`disallowed=${agent.disallowedTools.join(",")}`);
@@ -168,9 +182,11 @@ export function formatDoctorReport(input: DoctorInput): string {
 		)}）`,
 	);
 	if (input.worktrees) {
+		const oldest =
+			input.worktrees.oldestAgeMs !== undefined ? `，最旧约 ${formatAge(input.worktrees.oldestAgeMs)}` : "";
 		lines.push(
 			input.worktrees.count > 0
-				? `- worktree 残留: ${input.worktrees.count} 个（${input.worktrees.root}）；下次派发 worktree 任务时自动清理 clean 残留，dirty 保留`
+				? `- worktree 残留: ${input.worktrees.count} 个${oldest}（${input.worktrees.root}）；下次派发 worktree 任务时自动清理 clean 残留，dirty 保留`
 				: "- worktree 残留: 无",
 		);
 	}
