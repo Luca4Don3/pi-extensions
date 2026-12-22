@@ -35,17 +35,23 @@ export function createUsageStats(): UsageStats {
 	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 };
 }
 
+function finiteNumber(value: unknown): number {
+	return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
 /** 把一条消息的用量累加进统计，并递增轮次。 */
 export function accumulateUsage(target: UsageStats, usage: MessageUsage | undefined): void {
 	target.turns++;
 	if (!usage) return;
-	target.input += usage.input || 0;
-	target.output += usage.output || 0;
-	target.cacheRead += usage.cacheRead || 0;
-	target.cacheWrite += usage.cacheWrite || 0;
-	target.cost += usage.cost?.total || 0;
-	// 上下文占用是「当前值」而非累加值，因此直接覆盖。
-	target.contextTokens = usage.totalTokens || 0;
+	target.input += finiteNumber(usage.input);
+	target.output += finiteNumber(usage.output);
+	target.cacheRead += finiteNumber(usage.cacheRead);
+	target.cacheWrite += finiteNumber(usage.cacheWrite);
+	target.cost += finiteNumber(usage.cost?.total);
+	// 上下文占用是「当前值」而非累加值；仅当本条消息报告了正有效值时覆盖，避免错误尾消息清零。
+	if (typeof usage.totalTokens === "number" && Number.isFinite(usage.totalTokens) && usage.totalTokens > 0) {
+		target.contextTokens = usage.totalTokens;
+	}
 }
 
 /** 汇总多个结果的用量；上下文占用不可累加，保持为 0。 */
@@ -90,9 +96,18 @@ export function buildUsageRecord(agentName: string, message: UsageMessage): Suba
 	const { cost } = usage;
 	if (
 		!cost ||
-		![cost.input, cost.output, cost.cacheRead, cost.cacheWrite, cost.total].every(
-			(value) => typeof value === "number" && Number.isFinite(value),
-		)
+		![
+			usage.input,
+			usage.output,
+			usage.cacheRead,
+			usage.cacheWrite,
+			usage.totalTokens,
+			cost.input,
+			cost.output,
+			cost.cacheRead,
+			cost.cacheWrite,
+			cost.total,
+		].every((value) => typeof value === "number" && Number.isFinite(value))
 	) {
 		return undefined;
 	}
