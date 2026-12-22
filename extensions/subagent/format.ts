@@ -1,18 +1,44 @@
 import * as os from "node:os";
+import * as path from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
 import type { AgentConfig } from "./agents.js";
 import { DEFAULT_MAX_OUTPUT_CHARS } from "./constants.js";
 import { getFinalOutput } from "./message-output.js";
 import type { SingleResult } from "./types.js";
 
+function sliceHeadSafe(text: string, maxChars: number): string {
+	if (maxChars <= 0) return "";
+	if (text.length <= maxChars) return text;
+	let end = maxChars;
+	const code = text.charCodeAt(end - 1);
+	if (code >= 0xd800 && code <= 0xdbff) end--;
+	return text.slice(0, end);
+}
+
+function sliceTailSafe(text: string, maxChars: number): string {
+	if (maxChars <= 0) return "";
+	if (text.length <= maxChars) return text;
+	let start = text.length - maxChars;
+	const code = text.charCodeAt(start);
+	if (code >= 0xdc00 && code <= 0xdfff && start + 1 < text.length) start++;
+	return text.slice(start);
+}
+
 export function compactText(text: string, maxChars = DEFAULT_MAX_OUTPUT_CHARS, label = "output"): string {
 	const normalized = text.trim();
 	if (normalized.length <= maxChars) return normalized;
-	if (maxChars <= 200) return normalized.slice(0, maxChars);
-	const marker = `\n\n[${label} truncated: ${normalized.length - maxChars} chars omitted. Ask for full output only if necessary.]\n\n`;
-	const head = Math.max(80, Math.floor((maxChars - marker.length) * 0.7));
-	const tail = Math.max(40, maxChars - marker.length - head);
-	return normalized.slice(0, head).trimEnd() + marker + normalized.slice(-tail).trimStart();
+	const makeMarker = (omitted: number) =>
+		`\n\n[${label} truncated: ${omitted} chars omitted. Ask for full output only if necessary.]\n\n`;
+	const estimateMarker = makeMarker(normalized.length);
+	if (maxChars <= 200 || maxChars <= estimateMarker.length + 40) {
+		return sliceHeadSafe(normalized, maxChars);
+	}
+	const available = maxChars - estimateMarker.length;
+	const head = Math.max(20, Math.floor(available * 0.7));
+	const tail = Math.max(20, available - head);
+	const omitted = Math.max(1, normalized.length - head - tail);
+	const marker = makeMarker(omitted);
+	return sliceHeadSafe(normalized, head).trimEnd() + marker + sliceTailSafe(normalized, tail).trimStart();
 }
 
 export function buildSubagentOutputPolicy(maxOutputChars: number): string {
@@ -70,7 +96,12 @@ export function formatToolCall(
 ): string {
 	const shortenPath = (p: string) => {
 		const home = os.homedir();
-		return p.startsWith(home) ? `~${p.slice(home.length)}` : p;
+		if (!home) return p;
+		if (p === home) return "~";
+		if (p.startsWith(`${home}${path.sep}`) || p.startsWith(`${home}/`)) {
+			return `~${p.slice(home.length)}`;
+		}
+		return p;
 	};
 
 	const safeArgs = args && typeof args === "object" ? args : {};
@@ -79,8 +110,8 @@ export function formatToolCall(
 
 	switch (toolName) {
 		case "bash": {
-			const command = asString(safeArgs.command, "...");
-			const preview = command.length > 60 ? `${command.slice(0, 60)}...` : command;
+			const command = asString(safeArgs.command, "...").replace(/\s+/g, " ").trim();
+			const preview = command.length > 60 ? `${sliceHeadSafe(command, 60)}...` : command;
 			return themeFg("muted", "$ ") + themeFg("toolOutput", preview);
 		}
 		case "read": {
@@ -145,23 +176,71 @@ export function resultOutput(result: SingleResult): string {
 	return result.handback?.summary || getFinalOutput(result.messages);
 }
 
+const MAX_COMPACT_TOOL_CALLS = 30;
+const MAX_COMPACT_ARG_CHARS = 120;
+
+function compactToolArgs(args: unknown): Record<string, unknown> {
+	if (!args || typeof args !== "object" || Array.isArray(args)) return {};
+	const out: Record<string, unknown> = {};
+	let count = 0;
+	for (const [key, value] of Object.entries(args as Record<string, unknown>)) {
+		if (count >= 6) break;
+		count++;
+		if (typeof value === "string") {
+			out[key] =
+				value.length > MAX_COMPACT_ARG_CHARS
+					? `${sliceHeadSafe(value, MAX_COMPACT_ARG_CHARS)}...`
+					: value;
+		} else if (typeof value === "number" || typeof value === "boolean") {
+			out[key] = value;
+		}
+	}
+	return out;
+}
+
+function extractCompactToolCalls(
+	messages: readonly Message[] | undefined,
+): Array<{ type: "toolCall"; id: string; name: string; arguments: Record<string, unknown> }> {
+	if (!Array.isArray(messages)) return [];
+	const calls: Array<{ type: "toolCall"; id: string; name: string; arguments: Record<string, unknown> }> = [];
+	for (const msg of messages) {
+		if (msg?.role !== "assistant" || !Array.isArray(msg.content)) continue;
+		for (const part of msg.content) {
+			if (!part || typeof part !== "object") continue;
+			const block = part as { type?: unknown; id?: unknown; name?: unknown; arguments?: unknown };
+			if (block.type !== "toolCall" || typeof block.name !== "string") continue;
+			calls.push({
+				type: "toolCall",
+				id: typeof block.id === "string" ? block.id : "",
+				name: block.name,
+				arguments: compactToolArgs(block.arguments),
+			});
+		}
+	}
+	return calls.length > MAX_COMPACT_TOOL_CALLS ? calls.slice(-MAX_COMPACT_TOOL_CALLS) : calls;
+}
+
 export function compactResultForDetails(result: SingleResult, maxChars: number): SingleResult {
 	const output = compactText(resultOutput(result), maxChars, "subagent output");
+	const toolCalls = extractCompactToolCalls(result.messages);
+	const content: unknown[] = [...toolCalls];
+	if (output) content.push({ type: "text", text: output });
 	return {
 		...result,
 		task: compactText(result.task, 800, "task"),
 		stderr: compactText(result.stderr, 800, "stderr"),
-		messages: output
-			? [
-					{
-						role: "assistant",
-						content: [{ type: "text", text: output }],
-						model: result.model,
-						stopReason: result.stopReason,
-						errorMessage: result.errorMessage,
-					} as Message,
-				]
-			: [],
+		messages:
+			content.length > 0
+				? [
+						{
+							role: "assistant",
+							content,
+							model: result.model,
+							stopReason: result.stopReason,
+							errorMessage: result.errorMessage,
+						} as Message,
+					]
+				: [],
 	};
 }
 
@@ -180,13 +259,17 @@ export function withWorktreeNote(text: string, result: SingleResult): string {
 
 export type DisplayItem = { type: "text"; text: string } | { type: "toolCall"; name: string; args: Record<string, any> };
 
-export function getDisplayItems(messages: Message[]): DisplayItem[] {
+export function getDisplayItems(messages: Message[] | undefined): DisplayItem[] {
 	const items: DisplayItem[] = [];
+	if (!Array.isArray(messages)) return items;
 	for (const msg of messages) {
-		if (msg.role === "assistant") {
+		if (msg?.role === "assistant" && Array.isArray(msg.content)) {
 			for (const part of msg.content) {
-				if (part.type === "text") items.push({ type: "text", text: part.text });
-				else if (part.type === "toolCall") items.push({ type: "toolCall", name: part.name, args: part.arguments });
+				if (!part || typeof part !== "object") continue;
+				if (part.type === "text" && typeof part.text === "string") items.push({ type: "text", text: part.text });
+				else if (part.type === "toolCall" && typeof part.name === "string") {
+					items.push({ type: "toolCall", name: part.name, args: part.arguments ?? {} });
+				}
 			}
 		}
 	}
