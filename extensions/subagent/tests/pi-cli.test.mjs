@@ -63,6 +63,15 @@ test("live 子进程拿到包内 CLI 脚本", () => {
 
 test("PI_SUBAGENT_RPC_CLI 覆盖 live 脚本", () => {
 	assert.equal(resolvePiCliPath({ PI_SUBAGENT_RPC_CLI: "/opt/rpc-cli.cjs" }), "/opt/rpc-cli.cjs");
+	assert.equal(resolvePiCliPath({ PI_SUBAGENT_RPC_CLI: "/opt/custom-pi-wrapper" }), "/opt/custom-pi-wrapper");
+});
+
+test("Windows bunfs 路径不被误判为 Pi 入口，spawn-failure 区分不存在的 cwd", async () => {
+	assert.equal(piEntryPath("B:/~BUN/root/entry.js"), undefined);
+	assert.equal(piEntryPath("B:\\~BUN\\root\\entry.js"), undefined);
+	const { describeSpawnFailure } = await jiti.import(new URL("../spawn-failure.ts", import.meta.url).pathname);
+	const msg = describeSpawnFailure({ code: "ENOENT" }, "node", "/nonexistent-dir-pi-test-xyz");
+	assert.match(msg, /工作目录不存在/);
 });
 
 test("doctor 入口来源说明当前解析方式", () => {

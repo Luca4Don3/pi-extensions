@@ -6,10 +6,15 @@
  * 的诊断文本，只包含命令名与系统错误码，不打印堆栈或任意系统路径。
  */
 
+import * as fs from "node:fs";
+
 /** 把 spawn 失败转成可行动的诊断；command 是实际尝试启动的命令。 */
-export function describeSpawnFailure(error: unknown, command: string): string {
+export function describeSpawnFailure(error: unknown, command: string, cwd?: string): string {
 	const code = (error as NodeJS.ErrnoException | undefined)?.code;
 	if (code === "ENOENT") {
+		if (cwd && !fs.existsSync(cwd)) {
+			return `工作目录不存在：${cwd}`;
+		}
 		return `找不到可执行文件 ${command}：请确认 pi 已在 PATH 中，或用 PI_SUBAGENT_CLI 指定入口。`;
 	}
 	if (code === "EACCES") {

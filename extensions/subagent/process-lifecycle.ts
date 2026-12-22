@@ -1,6 +1,42 @@
-import type { ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 
 export const DRAIN_TIMEOUT_MS = 1000;
+
+function terminateProcessTree(proc: ChildProcess, sig: NodeJS.Signals): void {
+	const pid = proc.pid;
+	if (!pid) {
+		proc.kill(sig);
+		return;
+	}
+	if (process.platform === "win32") {
+		if (sig === "SIGKILL") {
+			try {
+				spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" }).unref();
+			} catch {
+				// 回退到直接终止。
+			}
+		}
+		try {
+			proc.kill(sig);
+		} catch {
+			// 进程可能已退出。
+		}
+		return;
+	}
+	// POSIX：若子进程以 detached 独立进程组启动，发信号给 -pid 一并终止其后代进程树；
+	// 若子进程未独立建组（例如普通测试子进程），回退到单进程 proc.kill(sig)。
+	try {
+		process.kill(-pid, sig);
+		return;
+	} catch {
+		// 回退单进程。
+	}
+	try {
+		proc.kill(sig);
+	} catch {
+		// 进程可能已退出。
+	}
+}
 
 export function waitForProcess(
 	proc: ChildProcess,
@@ -42,6 +78,8 @@ export function waitForProcess(
 			// exit 不代表管道已关闭；后代可能仍持有写端，只允许有界排空。
 			drainTimer = setTimeout(() => {
 				onDiagnostic?.("输出排空超过 1000 毫秒，已关闭本地管道；输出不完整");
+				// 先移除 close 监听，避免 destroy() 同步触发 close(0) 覆盖排空超时非零退出码。
+				proc.removeListener("close", onClosed);
 				proc.stdout?.destroy();
 				proc.stderr?.destroy();
 				finish(exitStatus(proc.exitCode, proc.signalCode) || 1);
@@ -58,14 +96,18 @@ export function waitForProcess(
 			if (exited) return;
 			killTimer = setTimeout(() => {
 				if (!exited && !settled && proc.exitCode === null && proc.signalCode === null)
-					proc.kill("SIGKILL");
+					terminateProcessTree(proc, "SIGKILL");
 			}, 5000);
-			proc.kill("SIGTERM");
+			terminateProcessTree(proc, "SIGTERM");
 		};
 		proc.once("exit", onExit);
 		proc.once("close", onClosed);
 		proc.once("error", onError);
-		if (exited && (!proc.stdout || proc.stdout.destroyed) && (!proc.stderr || proc.stderr.destroyed)) {
+		if (
+			exited &&
+			(!proc.stdout || proc.stdout.destroyed || proc.stdout.readableEnded) &&
+			(!proc.stderr || proc.stderr.destroyed || proc.stderr.readableEnded)
+		) {
 			finish(exitStatus(proc.exitCode, proc.signalCode));
 			return;
 		}

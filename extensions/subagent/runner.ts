@@ -360,6 +360,8 @@ async function runSingleAgentUnqueued(
 			const proc = spawn(invocation.command, invocation.args, {
 				cwd: effectiveCwd,
 				shell: false,
+				// POSIX 下独立建进程组，超时/取消时可一并终止子代理派生的后代进程树。
+				detached: process.platform !== "win32",
 				stdio: ["pipe", "pipe", "pipe"],
 				// 每层深度 +1；本 agent 的白名单随环境传给下一层。
 				env: buildChildEnvironment(agent, depth, process.env, controls.jobId),
@@ -606,7 +608,7 @@ async function runSingleAgentUnqueued(
 					// 让「找不到 pi」不再退化成一句莫名的 exitCode 1。
 			proc.on("error", (error: NodeJS.ErrnoException) => {
 				if (currentResult.spawnError === undefined) {
-					currentResult.spawnError = describeSpawnFailure(error, invocation.command);
+					currentResult.spawnError = describeSpawnFailure(error, invocation.command, effectiveCwd);
 				}
 			});
 		});
@@ -693,7 +695,9 @@ async function runSingleAgentUnqueued(
 				timeoutMs: resolveAcceptanceTimeout(agent, DEFAULT_ACCEPTANCE_TIMEOUT_MS),
 				signal,
 				exec: controls.exec,
+				unsetEnv: agent.unsetEnv,
 			});
+			if (signal?.aborted) throw new Error("Subagent was aborted");
 			currentResult.acceptance = acceptance;
 			if (!acceptance.passed) {
 				currentResult.failureKind = "acceptance";
