@@ -24,6 +24,8 @@ export function getAgentLimiter(name: string, limit: number): ReturnType<typeof 
 	if (!limiter) {
 		limiter = createSharedLimiter(limit);
 		agentLimiters.set(name, limiter);
+	} else {
+		limiter.setLimit(limit);
 	}
 	return limiter;
 }

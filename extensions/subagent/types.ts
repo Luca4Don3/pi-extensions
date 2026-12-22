@@ -118,6 +118,8 @@ export interface RunControls {
 	jobId?: string;
 	/** 子代理调用 contact_supervisor 时的通知回调（仅普通后台 job）。 */
 	onSupervisorQuestion?: (question: { questionId: string; question: string }) => void;
+	/** 当前调用已持有的仓库写锁键（用于向子进程透传以防止嵌套写死锁）。 */
+	heldWriteLockKey?: string;
 }
 
 /**
