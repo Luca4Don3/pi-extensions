@@ -1,6 +1,6 @@
 {
   "name": "@luca4don3/pi-extensions",
-  "version": "0.50.0",
+  "version": "0.51.0",
   "description": "A collection of independently installable Pi extensions: subagent, chinese-prompt, and net-doctor.",
   "type": "module",
   "keywords": [
