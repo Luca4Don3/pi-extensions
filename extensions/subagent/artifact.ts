@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -42,12 +42,17 @@ export interface ArtifactResult {
 	truncated: boolean;
 }
 
+const MAX_SAFE_SEGMENT_CHARS = 80;
+
 function safeSegment(value: string, fallback = "unknown"): string {
 	const safe = value
 		.replace(/[^\w.-]+/g, "_")
 		.replace(/\.{2,}/g, "_")
 		.replace(/^[._]+|[._]+$/g, "");
-	return safe || fallback;
+	if (!safe) return fallback;
+	if (safe.length <= MAX_SAFE_SEGMENT_CHARS) return safe;
+	const hash = createHash("sha256").update(value).digest("hex").slice(0, 8);
+	return `${safe.slice(0, MAX_SAFE_SEGMENT_CHARS - 9)}-${hash}`;
 }
 
 /** 结果落盘目录：系统临时目录下的会话级子目录。 */
@@ -181,13 +186,22 @@ export async function appendAudit(
 				try {
 					await fs.promises.writeFile(rotateLock, String(process.pid), { flag: "wx", mode: 0o600 });
 					locked = true;
-				} catch {
-					// 其他进程正在轮转；若锁文件陈旧超过 30 秒则清理。
-					try {
-						const lockStat = await fs.promises.stat(rotateLock);
-						if (Date.now() - lockStat.mtimeMs > 30_000) await fs.promises.unlink(rotateLock);
-					} catch {
-						// 忽略。
+				} catch (lockErr) {
+					// 其他进程正在轮转；若锁文件陈旧超过 30 秒则清理，否则短等待轮转完成再追加，避免写进旧 inode 或触发 Windows rename EBUSY。
+					if ((lockErr as NodeJS.ErrnoException).code === "EEXIST") {
+						try {
+							const lockStat = await fs.promises.stat(rotateLock);
+							if (Date.now() - lockStat.mtimeMs > 30_000) {
+								await fs.promises.unlink(rotateLock);
+							} else {
+								for (let attempt = 0; attempt < 6; attempt++) {
+									await new Promise((r) => setTimeout(r, 50));
+									if (!fs.existsSync(rotateLock)) break;
+								}
+							}
+						} catch {
+							// 忽略。
+						}
 					}
 				}
 				if (locked) {
@@ -242,8 +256,12 @@ export async function cleanupArtifacts(
 		for (const file of files) {
 			const filePath = path.join(dir, file);
 			try {
-				const stat = await fs.promises.stat(filePath);
-				if (!stat.isFile()) continue;
+				// 使用 lstat 不跟随符号链接，避免误删或误判外部目标文件。
+				const stat = await fs.promises.lstat(filePath);
+				if (stat.isSymbolicLink() || !stat.isFile()) {
+					remaining++;
+					continue;
+				}
 				if (now - stat.mtimeMs > maxAgeMs) {
 					await fs.promises.unlink(filePath);
 					removed++;

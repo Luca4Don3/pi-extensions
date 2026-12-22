@@ -29,3 +29,20 @@ test("mailbox 文件数量有上限", () => {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("mailbox 修剪时保留未回复的 supervisor 提问，countMailboxMessages 准确统计", async () => {
+	const { countMailboxMessages } = await jiti.import(new URL("../mailbox.ts", import.meta.url).pathname);
+	const root = fs.mkdtempSync(join(tmpdir(), "pi-mailbox-q-"));
+	const env = { PI_SUBAGENT_JOB_DIR: root };
+	try {
+		appendMailboxMessage("bg-q", { from: "bg-q", to: "parent", text: "pending?", kind: "question", questionId: "q-keep" }, env);
+		for (let i = 0; i < 205; i++) {
+			appendMailboxMessage("bg-q", { from: "child", text: `msg-${i}` }, env);
+		}
+		const messages = readMailboxMessages("bg-q", env);
+		assert.ok(messages.some((m) => m.questionId === "q-keep"), "未回复问题不应被修剪删除");
+		assert.equal(countMailboxMessages("bg-q", env), messages.length);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});

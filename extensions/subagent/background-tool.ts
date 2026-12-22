@@ -11,7 +11,7 @@ import { compactText, withArtifactNote } from "./format.js";
 import { getFinalOutput } from "./message-output.js";
 import type { BackgroundJobsParamsType } from "./params.js";
 import { isLiveSession, sendLiveTask, stopLiveSession } from "./live-runner.js";
-import { appendMailboxMessage, readMailboxMessages, waitForMailboxMessage } from "./mailbox.js";
+import { appendMailboxMessage, countMailboxMessages, readMailboxMessages, waitForMailboxMessage } from "./mailbox.js";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 300_000;
 
@@ -158,7 +158,7 @@ export async function executeBackgroundJobs(
 					status: job.status,
 					sessionId: job.sessionId,
 					worktreeBranch: job.worktreeBranch,
-					mailbox: readMailboxMessages(job.id).length,
+					mailbox: countMailboxMessages(job.id),
 				})),
 				null,
 				2,

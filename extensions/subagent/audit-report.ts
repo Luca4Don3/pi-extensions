@@ -21,6 +21,18 @@ function isAuditFile(name: string): boolean {
 	return /^runs(\.\d+)?\.jsonl$/.test(name);
 }
 
+const FAILED_STOP_REASONS = new Set([
+	"error",
+	"aborted",
+	"timeout",
+	"empty",
+	"acceptance",
+	"budget",
+	"schema",
+	"turns",
+	"handback",
+]);
+
 /** 读取 artifact 根下所有会话的审计记录，按时间窗口过滤。 */
 export async function collectAuditRecords(
 	root = artifactRoot(),
@@ -28,13 +40,13 @@ export async function collectAuditRecords(
 	now = Date.now(),
 ): Promise<{ records: AuditRecord[]; sessions: number }> {
 	const cutoff = now - days * DAY_MS;
-	const records: AuditRecord[] = [];
+	const dated: Array<{ record: AuditRecord; ts: number }> = [];
 	let sessions = 0;
 	let entries: fs.Dirent[];
 	try {
 		entries = await fs.promises.readdir(root, { withFileTypes: true });
 	} catch {
-		return { records, sessions };
+		return { records: [], sessions };
 	}
 	for (const entry of entries) {
 		if (!entry.isDirectory()) continue;
@@ -48,9 +60,19 @@ export async function collectAuditRecords(
 		}
 		for (const file of files) {
 			if (!isAuditFile(file)) continue;
+			const fullPath = path.join(dir, file);
+			// 仅当调用方未回拨 now 时按 mtime 预过滤：跳过早于时间窗口的旧历史文件，避免全量读盘。
+			if (now >= Date.now() - 60_000) {
+				try {
+					const stat = await fs.promises.stat(fullPath);
+					if (stat.mtimeMs < cutoff) continue;
+				} catch {
+					continue;
+				}
+			}
 			let content: string;
 			try {
-				content = await fs.promises.readFile(path.join(dir, file), "utf8");
+				content = await fs.promises.readFile(fullPath, "utf8");
 			} catch {
 				continue;
 			}
@@ -59,15 +81,15 @@ export async function collectAuditRecords(
 				try {
 					const record = JSON.parse(line) as AuditRecord & { ts?: string };
 					const ts = record.ts ? Date.parse(record.ts) : Number.NaN;
-					if (Number.isFinite(ts) && ts >= cutoff) records.push(record);
+					if (Number.isFinite(ts) && ts >= cutoff) dated.push({ record, ts });
 				} catch {
 					// 忽略损坏行。
 				}
 			}
 		}
 	}
-	records.sort((a, b) => Date.parse((a as AuditRecord & { ts?: string }).ts ?? "") - Date.parse((b as AuditRecord & { ts?: string }).ts ?? ""));
-	return { records, sessions };
+	dated.sort((a, b) => a.ts - b.ts);
+	return { records: dated.map((item) => item.record), sessions };
 }
 
 export function summarizeAudit(
@@ -99,7 +121,11 @@ export function summarizeAudit(
 		daily.total++;
 		daily.costUsd += cost;
 		daily.tokens += tokens;
-		if (record.exitCode !== 0 || record.failureKind) {
+		const isFailed =
+			record.exitCode !== 0 ||
+			Boolean(record.failureKind) ||
+			(typeof record.stopReason === "string" && FAILED_STOP_REASONS.has(record.stopReason));
+		if (isFailed) {
 			summary.failures++;
 			daily.failures++;
 			const kind = record.failureKind || record.stopReason || `exit ${record.exitCode}`;
@@ -146,7 +172,8 @@ export function formatAuditSummary(summary: AuditSummary): string {
 		for (const failure of summary.recentFailures) {
 			const rawTs = (failure as AuditRecord & { ts?: unknown }).ts;
 			const ts = typeof rawTs === "string" ? rawTs : "?";
-			const taskPreview = typeof failure.task === "string" ? failure.task.slice(0, 80) : "";
+			const taskPreview =
+				typeof failure.task === "string" ? failure.task.replace(/\s+/g, " ").trim().slice(0, 80) : "";
 			const agent = typeof failure.agent === "string" && failure.agent ? failure.agent : "unknown";
 			lines.push(
 				`- ${ts} ${agent} (${failure.failureKind || failure.stopReason || "error"}): ${taskPreview}`,
