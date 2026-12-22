@@ -733,8 +733,12 @@ export async function executeSubagent(
 					}
 				}
 				const job = createBackgroundJob(selectedAgent, params.task, { cwd: liveCwd, live: true });
+				let turnStartedAt = Date.now();
 				const callbacks = {
-					onRunning: () => markBackgroundRunning(job),
+					onRunning: () => {
+						turnStartedAt = Date.now();
+						markBackgroundRunning(job);
+					},
 					onStopped: () => markBackgroundCancelled(job),
 					onResult: async (result: SingleResult) => {
 						addUsage(spent, result.usage);
@@ -766,9 +770,10 @@ export async function executeSubagent(
 								stopReason: result.stopReason,
 								tokens: result.usage.input + result.usage.output + result.usage.cacheRead + result.usage.cacheWrite,
 								costUsd: result.usage.cost,
-								durationMs: Date.now() - job.startedAt,
+								durationMs: Date.now() - turnStartedAt,
 								artifactPath: result.artifactPath,
 								maxTurns: resolveMaxTurns(selectedAgent),
+								worktreeBranch: job.worktreeBranch,
 								acceptance: result.acceptance ? (result.acceptance.passed ? "passed" : "failed") : undefined,
 								structured: result.structuredOutput !== undefined,
 							}).catch(() => {});
