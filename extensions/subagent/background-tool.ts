@@ -10,6 +10,7 @@ import {
 import { compactText, resultOutput, withArtifactNote } from "./format.js";
 import type { BackgroundJobsParamsType } from "./params.js";
 import { isLiveSession, sendLiveTask, stopLiveSession } from "./live-runner.js";
+import { formatLiveProgress } from "./live-status.js";
 import { appendMailboxMessage, countMailboxMessages, readMailboxMessages, waitForMailboxMessage } from "./mailbox.js";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 300_000;
@@ -26,8 +27,9 @@ function formatJob(job: BackgroundJob, includeOutput = false): string {
 	const elapsed = ((job.finishedAt ?? Date.now()) - job.startedAt) / 1000;
 	const fileMailbox = readMailboxMessages(job.id);
 	const mailboxCount = fileMailbox.length || job.mailbox.length;
+	const liveSummary = job.status === "running" ? formatLiveProgress(job.liveProgress) : "";
 	const lines = [
-		`- ${job.id} · ${job.agent} · ${statusLabel(job)} · ${elapsed.toFixed(1)}s · ${job.path}${job.parentJobId ? ` · parent=${job.parentJobId}` : ""}${job.followUps.length ? ` · queued=${job.followUps.length}` : ""}${mailboxCount ? ` · mailbox=${mailboxCount}` : ""}`,
+		`- ${job.id} · ${job.agent} · ${statusLabel(job)}${liveSummary ? ` (${liveSummary})` : ""} · ${elapsed.toFixed(1)}s · ${job.path}${job.parentJobId ? ` · parent=${job.parentJobId}` : ""}${job.followUps.length ? ` · queued=${job.followUps.length}` : ""}${mailboxCount ? ` · mailbox=${mailboxCount}` : ""}`,
 		`  task: ${job.task.replace(/\s+/g, " ").trim().slice(0, 160)}`,
 	];
 	if (!includeOutput) return lines.join("\n");
@@ -99,7 +101,8 @@ export function formatJobTree(jobs: readonly BackgroundJob[]): string {
 				).length;
 				questionMark = pendingQuestions > 0 ? ` · 待回复=${pendingQuestions}` : "";
 			}
-			lines.push(`${"  ".repeat(depth)}- ${job.id} · ${job.agent} · ${statusLabel(job)} · ${job.task.replace(/\s+/g, " ").slice(0, 60)}${questionMark}${handback}`);
+			const liveNote = job.status === "running" ? formatLiveProgress(job.liveProgress) : "";
+			lines.push(`${"  ".repeat(depth)}- ${job.id} · ${job.agent} · ${statusLabel(job)}${liveNote ? ` (${liveNote})` : ""} · ${job.task.replace(/\s+/g, " ").slice(0, 60)}${questionMark}${handback}`);
 			walk(job.id, depth + 1, seen);
 		}
 	};

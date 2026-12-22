@@ -24,6 +24,7 @@ import {
 	applyOutputSchemaContract,
 } from "./post-run.js";
 import { resolvePiCliPath } from "./pi-cli.js";
+import { extractProgressFromRpcEvent, type LiveProgress } from "./live-status.js";
 import { getWriteLock } from "./write-lock.js";
 import type { AcceptanceExec } from "./acceptance.js";
 import type { ResolvedModelConfig } from "./model-config.js";
@@ -32,6 +33,7 @@ import type { RecordUsage, SingleResult } from "./types.js";
 
 export interface LiveCallbacks {
 	onRunning: () => void;
+	onProgress?: (progress: Partial<LiveProgress>) => void;
 	onResult: (result: SingleResult) => void | Promise<void>;
 	onError: (error: unknown) => void;
 	onPromise: (promise: Promise<void>) => void;
@@ -200,12 +202,14 @@ function createIdleWaiter(
 	signal: AbortSignal,
 	timeoutMs: number,
 	maxTurns?: number,
+	onProgress?: (progress: Partial<LiveProgress>) => void,
 ): { promise: Promise<void>; cancel: () => void; turnsExceeded: () => boolean } {
 	if (signal.aborted) return { promise: Promise.resolve(), cancel: () => {}, turnsExceeded: () => false };
 	let settled = false;
 	let cleanup = () => {};
 	let assistantTurns = 0;
 	let exceeded = false;
+	let progressState: LiveProgress | undefined;
 	const promise = new Promise<void>((resolve, reject) => {
 		let unsubscribe: (() => void) | undefined;
 		cleanup = () => {
@@ -226,6 +230,16 @@ function createIdleWaiter(
 			timeoutMs,
 		);
 		unsubscribe = client.onEvent((event) => {
+			if (onProgress) {
+				const nextProgress = extractProgressFromRpcEvent(
+					event as { type?: string; [key: string]: unknown },
+					progressState,
+				);
+				if (nextProgress) {
+					progressState = nextProgress;
+					onProgress(nextProgress);
+				}
+			}
 			if (event.type === "message_end") {
 				const msg = (event as { message?: { role?: string; stopReason?: string } }).message;
 				if (msg?.role === "assistant") {
@@ -272,7 +286,13 @@ async function runTurn(session: LiveSession, task: string): Promise<void> {
 	const turn = async () => {
 		if (session.stopController.signal.aborted) return;
 		// 在 prompt 发出前订阅 agent_settled，避免快响应在 await prompt 恢复前丢失事件。
-		const idle = createIdleWaiter(client, session.stopController.signal, input.timeoutMs, input.maxTurns);
+		const idle = createIdleWaiter(
+			client,
+			session.stopController.signal,
+			input.timeoutMs,
+			input.maxTurns,
+			callbacks.onProgress,
+		);
 		try {
 			await withTimeoutAndAbort(client.prompt(promptText), input.timeoutMs, session.stopController.signal, "prompt");
 			await idle.promise;
@@ -281,6 +301,7 @@ async function runTurn(session: LiveSession, task: string): Promise<void> {
 		}
 		if (session.stopController.signal.aborted) return;
 		session.phase = "postprocessing";
+		callbacks.onProgress?.({ phase: "postprocessing", currentTool: undefined, updatedAt: Date.now() });
 		const all = (await withTimeoutAndAbort(
 			client.getMessages(),
 			Math.min(input.timeoutMs, 30_000),

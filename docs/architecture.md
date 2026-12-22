@@ -23,6 +23,7 @@ pi 工具调用
 | `index.ts` | 注册工具与命令，公共导出 |
 | `execute.ts` | 单/并行/链调度、参数校验、预算与作用域 |
 | `runner.ts` | 子进程启动、超时、进度节流、验收、落盘、审计 |
+| `live-status.ts` | 父会话实时状态流（节流同步后台/live 子代理阶段、工具与预览至 `setStatus`/`setWidget`） |
 | `render.ts` | `renderCall` / `renderResult` |
 | `commands.ts` | `/subagent-doctor`、`/subagent-audit` |
 | `params.ts` | 工具参数 schema 与类型 |
@@ -79,7 +80,7 @@ pi 工具调用
 8. **live RPC**：`background + live` 使用 `pi --mode rpc` 长连接；写锁/verify/JSON 按轮执行；`send` 运行中 steer；worktree 在 close/退出时提交并清理
 9. **线程图**：job 记录 `rootJobId`/`depth`/`path`/`resumedFromJobId`；`graph` 输出完整图
 10. **双向 mailbox**：文件邮箱保存在 job 目录，`subagent-message`/`subagent-inbox` 与父代理 `inbox`/`wait_agent` 互通，单 job 最多保留 200 条
-11. **任务树 UI**：`/subagent-jobs` 与 `tree` 展示层级和 handback
+11. **任务树 UI 与实时状态流**：`/subagent-jobs` 与 `tree` 展示层级、实时进度和 handback；运行中的后台/live 子代理通过 `live-status.ts` 节流同步到父会话 `setStatus`/`setWidget`，全部结束或 `session_shutdown` 时自动清除
 12. **Magpie 默认**：默认关闭，`PI_SUBAGENT_MAGPIE_ROUTING=true` 时读取 Pi settings / 远端 Magpie 配置；本地 registry 缺失路由组时查询远端 `/v1/models`（30 秒缓存）
 13. **分类器 tripwire**：`inputClassifier` 在 spawn 前调用 decision model，失败/命中阈值 fail closed；用量计入预算
 14. **HITL**：`requiresApproval` 在 spawn 前通过宿主 UI 确认
