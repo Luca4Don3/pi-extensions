@@ -78,6 +78,8 @@ test("缺少主会话模型时拒绝隐式使用子进程默认模型", () => {
 
 test("空模型或不明思考等级显式失败", () => {
 	assert.throws(() => resolve(parent, { model: "  " }), /不能为空/);
+	assert.throws(() => resolve(parent, { model: ":low" }), /不能为空/);
+	assert.throws(() => resolve({ ...parent, thinkingLevel: "low" }, { model: "provider-b/model-b:max:low" }), /重复的思考等级后缀/);
 	assert.throws(() => resolve({ ...parent, thinkingLevel: undefined }), /无法确认/);
 	assert.throws(() => resolve(parent, { thinking: "invalid" }), /不支持/);
 });

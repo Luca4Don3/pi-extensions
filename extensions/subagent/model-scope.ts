@@ -48,7 +48,7 @@ export function matchesModelPattern(model: string, pattern: string): boolean {
 export function isModelAllowed(model: string, scope: string[] | undefined): boolean {
 	if (!scope) return true;
 	const normalized = stripThinkingSuffix(model);
-	return scope.some((pattern) => matchesModelPattern(normalized, pattern));
+	return scope.some((pattern) => matchesModelPattern(normalized, stripThinkingSuffix(pattern)));
 }
 
 /** 返回第一个不在允许范围内的模型；全部允许时返回 undefined。 */
