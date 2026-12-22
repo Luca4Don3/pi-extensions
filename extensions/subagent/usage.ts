@@ -49,15 +49,16 @@ export function accumulateUsage(target: UsageStats, usage: MessageUsage | undefi
 }
 
 /** 汇总多个结果的用量；上下文占用不可累加，保持为 0。 */
-export function aggregateUsage(results: readonly { usage: UsageStats }[]): UsageStats {
+export function aggregateUsage(results: readonly { usage?: UsageStats }[]): UsageStats {
 	const total = createUsageStats();
 	for (const result of results) {
-		total.input += result.usage.input;
-		total.output += result.usage.output;
-		total.cacheRead += result.usage.cacheRead;
-		total.cacheWrite += result.usage.cacheWrite;
-		total.cost += result.usage.cost;
-		total.turns += result.usage.turns;
+		if (!result?.usage) continue;
+		total.input += result.usage.input || 0;
+		total.output += result.usage.output || 0;
+		total.cacheRead += result.usage.cacheRead || 0;
+		total.cacheWrite += result.usage.cacheWrite || 0;
+		total.cost += result.usage.cost || 0;
+		total.turns += result.usage.turns || 0;
 	}
 	return total;
 }
