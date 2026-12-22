@@ -1,4 +1,5 @@
 import type { AgentConfig } from "./agents.js";
+import { isProtectedSubagentEnvKey } from "./env.js";
 import { resolveAgentSkills } from "./skill-paths.js";
 
 /** 只在后台 job 子进程中注册的工具；父会话的 getAllTools 看不到。 */
@@ -43,7 +44,17 @@ export function lintAgents(
 		} else if (agent.tools?.includes("handback")) {
 			issues.push({ agent: agent.name, message: "tools 含 handback，但未设置 handback: true，子代理不会注册该工具。" });
 		}
-		if (agent.allowedSubagents) {
+		if (agent.unsetEnv) {
+			for (const key of agent.unsetEnv) {
+				if (isProtectedSubagentEnvKey(key)) {
+					issues.push({
+						agent: agent.name,
+						message: `unsetEnv 包含受保护的宿主策略变量 ${key}；运行时会被忽略。`,
+					});
+				}
+			}
+		}
+		if (agent.allowedSubagents && agent.allowedSubagents.length > 0) {
 			for (const allowed of agent.allowedSubagents) {
 				if (!names.has(allowed)) {
 					issues.push({

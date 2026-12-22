@@ -144,3 +144,36 @@ test("白名单拒绝不在列表中的 agent", async () => {
 		setEnv(ALLOWED_AGENTS_ENV, undefined);
 	}
 });
+
+test("allowed_subagents: none / [] 保持禁止派发语义，不退化为不限制", async () => {
+	fs.writeFileSync(
+		join(agentsDir, "leaf-empty.md"),
+		`---\nname: leaf-empty\ndescription: leaf fixture\nallowed_subagents: []\n---\nfixture prompt\n`,
+	);
+	fs.writeFileSync(
+		join(agentsDir, "leaf-none.md"),
+		`---\nname: leaf-none\ndescription: leaf fixture\nallowed_subagents: none\n---\nfixture prompt\n`,
+	);
+	const { agents } = agentsModule.discoverAgents(dir, "project");
+	assert.deepEqual(agents.find((a) => a.name === "leaf-empty")?.allowedSubagents, []);
+	assert.deepEqual(agents.find((a) => a.name === "leaf-none")?.allowedSubagents, []);
+
+	const childEnv = buildChildEnvironment({ allowedSubagents: [] }, 0, {});
+	assert.deepEqual(readAllowedAgents(childEnv), []);
+
+	setEnv(ALLOWED_AGENTS_ENV, childEnv[ALLOWED_AGENTS_ENV]);
+	try {
+		const r = await tool.execute(
+			"id",
+			{ agent: "scout", task: "t", agentScope: "project", confirmProjectAgents: true },
+			undefined,
+			undefined,
+			ctx,
+		);
+		assert.equal(r.isError, true);
+		assert.match(r.content[0].text, /禁止派发子代理/);
+		assert.match(r.content[0].text, /拒绝: scout/);
+	} finally {
+		setEnv(ALLOWED_AGENTS_ENV, undefined);
+	}
+});

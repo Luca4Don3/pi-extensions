@@ -290,7 +290,10 @@ export async function executeSubagent(
 						content: [
 							{
 								type: "text",
-								text: `当前 agent 仅允许派发: ${allowedSubagents.join(", ")}；拒绝: ${denied.join(", ")}。`,
+								text:
+									allowedSubagents.length === 0
+										? `当前 agent 禁止派发子代理（allowed_subagents: none）；拒绝: ${denied.join(", ")}。`
+										: `当前 agent 仅允许派发: ${allowedSubagents.join(", ")}；拒绝: ${denied.join(", ")}。`,
 							},
 						],
 						details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
