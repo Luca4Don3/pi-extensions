@@ -49,7 +49,7 @@ import {
 	takeQueuedTask,
 } from "./background.js";
 import { notifyBackgroundJob, notifySupervisorQuestion } from "./background-tool.js";
-import { appendAudit, shouldPersistOutput, writeArtifact } from "./artifact.js";
+import { persistResultArtifact, recordRunAudit } from "./post-run.js";
 import { startLiveSession } from "./live-runner.js";
 import { inferWrites } from "./write-lock.js";
 import { createWorktree, finalizeWorktree, type WorktreeInfo } from "./worktree.js";
@@ -742,42 +742,19 @@ export async function executeSubagent(
 					onStopped: () => markBackgroundCancelled(job),
 					onResult: async (result: SingleResult) => {
 						addUsage(spent, result.usage);
-						const output = resultOutput(result);
-						if (sessionId && shouldPersistOutput(output)) {
-							try {
-								const artifact = await writeArtifact({
-									sessionId,
-									agent: selectedAgent!,
-									task: result.task,
-									output,
-									model: result.model,
-									usage: result.usage,
-									status: result.failureKind ? `failed (${result.failureKind})` : "ok",
-								});
-								result.artifactPath = artifact.path;
-								result.artifactTruncated = artifact.truncated;
-							} catch {
-								// 落盘失败不影响任务结果。
-							}
-						}
+						await persistResultArtifact({ sessionId, agentName: selectedAgent!, task: result.task }, result);
 						completeBackgroundJob(job, result);
-						if (sessionId) {
-							void appendAudit(sessionId, {
-								agent: selectedAgent!,
-								task: result.task.slice(0, 200),
-								exitCode: result.exitCode,
-								failureKind: result.failureKind,
-								stopReason: result.stopReason,
-								tokens: result.usage.input + result.usage.output + result.usage.cacheRead + result.usage.cacheWrite,
-								costUsd: result.usage.cost,
+						void recordRunAudit(
+							{
+								sessionId,
+								agentName: selectedAgent!,
+								task: result.task,
 								durationMs: Date.now() - turnStartedAt,
-								artifactPath: result.artifactPath,
 								maxTurns: resolveMaxTurns(selectedAgent),
 								worktreeBranch: job.worktreeBranch,
-								acceptance: result.acceptance ? (result.acceptance.passed ? "passed" : "failed") : undefined,
-								structured: result.structuredOutput !== undefined,
-							}).catch(() => {});
-						}
+							},
+							result,
+						);
 						notifyBackgroundJob(pi, job);
 					},
 					onError: (error: unknown) => {
