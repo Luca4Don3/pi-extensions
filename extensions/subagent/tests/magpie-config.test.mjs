@@ -97,4 +97,13 @@ test("defaultProvider 与 provider-scoped override", () => {
 		model: "agent/model",
 		thinking: "medium",
 	});
+	// agent 显式模型带 :thinking 后缀或裸 id 时不被 Magpie 覆盖
+	assert.deepEqual(resolveMagpieDefaults("reviewer", "agent/model:high", undefined, settings, "other"), {
+		model: "agent/model:high",
+		thinking: undefined,
+	});
+	assert.deepEqual(resolveMagpieDefaults("scout", "bare-model", undefined, settings, "magpie"), {
+		model: "bare-model",
+		thinking: "low",
+	});
 });

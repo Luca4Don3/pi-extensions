@@ -35,9 +35,16 @@ export interface MagpieSubagentSettings {
 }
 
 function thinkingLevel(value: unknown): ThinkingLevel | undefined {
-	return typeof value === "string" && THINKING_LEVELS.includes(value as ThinkingLevel)
-		? (value as ThinkingLevel)
+	if (typeof value !== "string") return undefined;
+	const normalized = value.trim().toLowerCase();
+	return THINKING_LEVELS.includes(normalized as ThinkingLevel)
+		? (normalized as ThinkingLevel)
 		: undefined;
+}
+
+function hasThinkingSuffix(value: string): boolean {
+	const lower = value.toLowerCase();
+	return THINKING_LEVELS.some((level) => lower.endsWith(`:${level}`));
 }
 
 function model(value: unknown): string | undefined {
@@ -131,11 +138,14 @@ export function resolveMagpieDefaults(
 	const explicitAgent = agentModel?.trim();
 	if (explicitAgent?.toLowerCase() === "inherit") return {};
 	let selected = explicitAgent || override.model || settings?.defaultModel;
-	if (selected && !selected.includes("/") && settings?.defaultProvider) {
+	if (!explicitAgent && selected && !selected.includes("/") && settings?.defaultProvider) {
 		selected = `${settings.defaultProvider}/${selected}`;
 	}
 	return {
 		model: selected,
-		thinking: override.thinking ?? settings?.defaultThinking,
+		thinking:
+			explicitAgent && hasThinkingSuffix(explicitAgent)
+				? undefined
+				: (override.thinking ?? settings?.defaultThinking),
 	};
 }

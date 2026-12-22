@@ -460,14 +460,19 @@ export async function executeSubagent(
 						const known = new Set(candidates.map((entry) => `${entry.provider}/${entry.id}`.toLowerCase()));
 						const missing = modelConfigs.some(
 							(config) =>
-								config.model.startsWith("magpie/") &&
+								config.model.toLowerCase().startsWith("magpie/") &&
 								!known.has(config.model.toLowerCase()),
 						);
 						if (missing) {
 							const remote = readMagpieRemoteConfig();
 							if (remote) {
 								const ids = await fetchRemoteMagpieModels(remote);
-								for (const id of ids) candidates.push({ provider: "magpie", id });
+								for (const id of ids) {
+									const key = `magpie/${id}`.toLowerCase();
+									if (known.has(key)) continue;
+									known.add(key);
+									candidates.push({ provider: "magpie", id });
+								}
 							}
 						}
 					}

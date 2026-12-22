@@ -38,7 +38,14 @@ export function resolveModelConfig(
 	}
 	const lowerRawModel = rawModel.toLowerCase();
 	const rawSuffix = THINKING_LEVELS.find((level) => lowerRawModel.endsWith(`:${level}`));
-	const model = rawSuffix ? rawModel.slice(0, -(rawSuffix.length + 1)) : rawModel;
+	const model = rawSuffix ? rawModel.slice(0, -(rawSuffix.length + 1)).trim() : rawModel;
+	if (!model) {
+		throw new Error("单次覆盖的模型不能为空。");
+	}
+	const lowerBase = model.toLowerCase();
+	if (THINKING_LEVELS.some((level) => lowerBase.endsWith(`:${level}`))) {
+		throw new Error(`模型 ${rawModel} 包含重复的思考等级后缀。`);
+	}
 
 	const ceiling = THINKING_LEVELS.indexOf(parent.thinkingLevel);
 	if (ceiling < 0) throw new Error("无法确认主会话的思考等级，拒绝启动子代理。");

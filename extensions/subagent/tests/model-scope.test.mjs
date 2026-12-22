@@ -40,6 +40,8 @@ test("thinking 后缀不影响匹配", () => {
 	assert.equal(stripThinkingSuffix("p/m:high"), "p/m");
 	assert.equal(stripThinkingSuffix("p/m"), "p/m");
 	assert.equal(isModelAllowed("p/m:high", ["p/m"]), true);
+	assert.equal(isModelAllowed("p/m", ["p/m:high"]), true);
+	assert.equal(isModelAllowed("p/m:low", ["p/m:high"]), true);
 });
 
 test("glob 只把 * 当通配符且大小写不敏感", () => {

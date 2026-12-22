@@ -90,3 +90,49 @@ test("远端模型查询有短 TTL 缓存", async () => {
 	assert.equal(calls, 1);
 	clearMagpieRemoteModelCache();
 });
+
+test("MAGPIE_BASE_URL 来自 env 时仍回退文件 apiKey，并发与失败均有缓存去重", async () => {
+	clearMagpieRemoteModelCache();
+	const dir = fs.mkdtempSync(join(tmpdir(), "pi-magpie-env-fallback-"));
+	try {
+		fs.writeFileSync(join(dir, "magpie.json"), JSON.stringify({ baseUrl: "http://other:3425", apiKey: "sk-from-file" }));
+		const cfg = readMagpieRemoteConfig({ MAGPIE_BASE_URL: "http://env.host:3425/v1" }, dir);
+		assert.equal(cfg?.baseUrl, "http://env.host:3425");
+		assert.equal(cfg?.apiKey, "sk-from-file");
+
+		fs.rmSync(join(dir, "magpie.json"));
+		fs.writeFileSync(join(dir, "models.json"), JSON.stringify({
+			providers: { magpie: { baseUrl: "http://model.host:3425/v1", apiKey: "$CUSTOM_KEY" } },
+		}));
+		const envRefCfg = readMagpieRemoteConfig({ CUSTOM_KEY: "sk-custom" }, dir);
+		assert.equal(envRefCfg?.apiKey, "sk-custom");
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+
+	let inflightCalls = 0;
+	const slowFetch = async () => {
+		inflightCalls++;
+		await new Promise((r) => setTimeout(r, 30));
+		return { ok: true, json: async () => ({ data: [{ id: "group/a" }] }) };
+	};
+	const cfg1 = { baseUrl: "http://dedup.test:3425", source: "env" };
+	const [a, b] = await Promise.all([
+		fetchRemoteMagpieModels(cfg1, { fetchImpl: slowFetch }),
+		fetchRemoteMagpieModels(cfg1, { fetchImpl: slowFetch }),
+	]);
+	assert.deepEqual(a, ["group/a"]);
+	assert.deepEqual(b, ["group/a"]);
+	assert.equal(inflightCalls, 1);
+
+	let failCalls = 0;
+	const failFetch = async () => {
+		failCalls++;
+		return { ok: false };
+	};
+	const cfg2 = { baseUrl: "http://failcache.test:3425", source: "env" };
+	assert.deepEqual(await fetchRemoteMagpieModels(cfg2, { fetchImpl: failFetch }), []);
+	assert.deepEqual(await fetchRemoteMagpieModels(cfg2, { fetchImpl: failFetch }), []);
+	assert.equal(failCalls, 1);
+	clearMagpieRemoteModelCache();
+});
