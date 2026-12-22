@@ -12,8 +12,10 @@ export function worktreeRoot(): string {
 }
 
 export interface WorktreeInfo {
-	/** 临时工作树路径；收尾后会被删除。 */
+	/** 临时工作树根路径；收尾后会被删除。 */
 	path: string;
+	/** 调用方子目录映射到工作树中的工作目录（monorepo 子目录保持一致）。 */
+	cwd?: string;
 	/** 主仓库根。 */
 	repo: string;
 	/** 创建工作树时的基线 commit，用于识别子代理自行提交的改动。 */
@@ -23,30 +25,47 @@ export interface WorktreeInfo {
 	mergeCommand?: string;
 }
 
-async function git(cwd: string, args: string[]): Promise<string> {
+const DEFAULT_GIT_TIMEOUT_MS = 30_000;
+const DEFAULT_GIT_MAX_BUFFER = 8 * 1024 * 1024;
+
+async function git(cwd: string, args: string[], timeout = DEFAULT_GIT_TIMEOUT_MS): Promise<string> {
 	const { stdout } = await execFileAsync("git", args, {
 		cwd,
-		maxBuffer: 1024 * 1024,
+		timeout,
+		maxBuffer: DEFAULT_GIT_MAX_BUFFER,
 		encoding: "utf8",
+		env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
 	});
 	return stdout.trim();
+}
+
+async function hasStagedChanges(cwd: string): Promise<boolean> {
+	try {
+		await git(cwd, ["diff", "--cached", "--quiet"]);
+		return false;
+	} catch (error) {
+		const code = (error as { code?: number | string }).code;
+		if (code === 1) return true;
+		throw error;
+	}
 }
 
 interface WorktreeMetadata {
 	pid: number;
 	createdAt: number;
 	label: string;
+	baseCommit?: string;
 }
 
 function metadataPath(worktreePath: string): string {
 	return path.join(path.dirname(worktreePath), `${path.basename(worktreePath)}.json`);
 }
 
-async function writeMetadata(worktreePath: string, label: string): Promise<void> {
+async function writeMetadata(worktreePath: string, label: string, baseCommit?: string): Promise<void> {
 	try {
 		await fs.promises.writeFile(
 			metadataPath(worktreePath),
-			JSON.stringify({ pid: process.pid, createdAt: Date.now(), label } satisfies WorktreeMetadata),
+			JSON.stringify({ pid: process.pid, createdAt: Date.now(), label, baseCommit } satisfies WorktreeMetadata),
 			{ encoding: "utf8", mode: 0o600 },
 		);
 	} catch {
@@ -82,6 +101,12 @@ export async function createWorktree(cwd: string, label = "", root = worktreeRoo
 	} catch {
 		throw new Error("worktree: 当前目录不是 git 仓库");
 	}
+	let prefix = "";
+	try {
+		prefix = await git(cwd, ["rev-parse", "--show-prefix"]);
+	} catch {
+		prefix = "";
+	}
 	await fs.promises.mkdir(root, { recursive: true, mode: 0o700 });
 	const dir = path.join(root, `${Date.now()}-${randomUUID().slice(0, 8)}`);
 	try {
@@ -95,8 +120,10 @@ export async function createWorktree(cwd: string, label = "", root = worktreeRoo
 	} catch {
 		// 空仓库或异常 HEAD 时回退为仅检查工作区脏状态。
 	}
-	await writeMetadata(dir, label);
-	return { path: dir, repo, baseCommit };
+	await writeMetadata(dir, label, baseCommit);
+	const mappedCwd = prefix ? path.join(dir, prefix) : dir;
+	const worktreeCwd = fs.existsSync(mappedCwd) ? mappedCwd : dir;
+	return { path: dir, cwd: worktreeCwd, repo, baseCommit };
 }
 
 async function removeWorktree(info: WorktreeInfo): Promise<void> {
@@ -136,18 +163,30 @@ export async function finalizeWorktree(info: WorktreeInfo, label: string): Promi
 		return info;
 	}
 	const branch = `pi-agent-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
+	let committed = false;
 	try {
 		if (dirty) {
 			await git(info.path, ["add", "-A"]);
-			await git(info.path, [
-				"-c",
-				"user.name=pi-agent",
-				"-c",
-				"user.email=pi-agent@local",
-				"commit",
-				"-m",
-				`pi-agent: ${label}`,
-			]);
+			// 仅存在未跟踪/脏子模块等无法暂存的改动时，避免无谓执行 git commit 导致 nothing to commit 报错。
+			if (await hasStagedChanges(info.path)) {
+				await git(info.path, [
+					"-c",
+					"user.name=pi-agent",
+					"-c",
+					"user.email=pi-agent@local",
+					"-c",
+					"commit.gpgsign=false",
+					"commit",
+					"--no-verify",
+					"-m",
+					`pi-agent: ${label}`,
+				]);
+				committed = true;
+			}
+		}
+		if (!committed && !hasNewCommits) {
+			await removeWorktree(info);
+			return info;
 		}
 		await git(info.path, ["branch", branch]);
 	} catch (error) {
@@ -178,7 +217,19 @@ export async function listWorktrees(root = worktreeRoot()): Promise<WorktreeEntr
 		const dir = path.join(root, entry.name);
 		try {
 			const status = await git(dir, ["status", "--porcelain"]);
-			result.push({ path: dir, dirty: status.trim().length > 0 });
+			let dirty = status.trim().length > 0;
+			if (!dirty) {
+				const metadata = await readMetadata(dir);
+				if (metadata?.baseCommit) {
+					const head = await git(dir, ["rev-parse", "HEAD"]);
+					if (head && head !== metadata.baseCommit) {
+						// 子代理在 detached worktree 内自行 commit 且尚未被任何本地分支引用：视为有未合并改动，禁止清理。
+						const branches = await git(dir, ["for-each-ref", "--contains", head, "refs/heads"]).catch(() => "");
+						if (!branches) dirty = true;
+					}
+				}
+			}
+			result.push({ path: dir, dirty });
 		} catch (error) {
 			result.push({ path: dir, dirty: false, error: (error as Error).message });
 		}
@@ -222,8 +273,8 @@ export async function cleanupOrphanedWorktrees(
 		}
 		try {
 			const common = await git(entry.path, ["rev-parse", "--git-common-dir"]);
-			const repo = path.dirname(path.resolve(entry.path, common));
-			await git(repo, ["worktree", "remove", entry.path]);
+			const gitDir = path.resolve(entry.path, common);
+			await git(os.tmpdir(), ["--git-dir", gitDir, "worktree", "remove", entry.path]);
 			try {
 				await fs.promises.unlink(metadataPath(entry.path));
 			} catch {

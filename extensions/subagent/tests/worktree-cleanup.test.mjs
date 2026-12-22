@@ -68,3 +68,30 @@ test("活跃、dirty、dead 三种 worktree 的清理判断", async () => {
 		fs.rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("含未合并 detached commit 的死进程 worktree 不会被误删", async () => {
+	const repo = makeRepo();
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-worktree-unmerged-root-"));
+	const committed = await createWorktree(repo, "committed", root);
+	try {
+		fs.writeFileSync(path.join(committed.path, "committed.txt"), "keep me");
+		git(committed.path, ["add", "."]);
+		git(committed.path, ["commit", "-m", "agent commit"]);
+		// 模拟父进程死亡，同时保留 baseCommit 元数据。
+		const meta = JSON.parse(fs.readFileSync(sidecar(committed.path), "utf8"));
+		fs.writeFileSync(sidecar(committed.path), JSON.stringify({ ...meta, pid: 999999 }));
+
+		const result = await cleanupOrphanedWorktrees(root);
+		assert.equal(result.removed.includes(committed.path), false);
+		assert.ok(result.skipped.some((entry) => entry.path === committed.path && entry.dirty));
+		assert.equal(fs.existsSync(committed.path), true);
+	} finally {
+		try {
+			git(repo, ["worktree", "remove", committed.path, "--force"]);
+		} catch {
+			// 已清理。
+		}
+		fs.rmSync(root, { recursive: true, force: true });
+		fs.rmSync(repo, { recursive: true, force: true });
+	}
+});
