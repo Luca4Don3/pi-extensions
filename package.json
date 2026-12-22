@@ -41,6 +41,7 @@
   },
   "scripts": {
     "typecheck": "node node_modules/typescript/bin/tsc --project tsconfig.json",
-    "test": "node --test extensions/*/tests/*.test.mjs"
+    "test": "node --test extensions/*/tests/*.test.mjs",
+    "test:e2e": "node -e \"const { spawnSync } = require('node:child_process'); process.exit(spawnSync(process.execPath, ['--test', 'extensions/subagent/tests/e2e-smoke.test.mjs'], { stdio: 'inherit', env: { ...process.env, PI_SUBAGENT_E2E: '1' } }).status ?? 1)\""
   }
 }

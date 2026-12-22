@@ -108,3 +108,5 @@ pi 工具调用
 ## 测试
 
 离线测试不调用模型，使用 fake 子进程、真实 git 与 shell 命令。CI 在 Node 22/23/24 上执行 `npm run typecheck` 与 `npm test`。
+
+如需在发版前执行真实模型 E2E 冒烟（默认跳过、不消耗 CI 费用），可手动运行 `PI_SUBAGENT_E2E=1 npm run test:e2e`（支持 `PI_SUBAGENT_E2E_MODEL` 指定低成本模型）。
