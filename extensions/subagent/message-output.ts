@@ -5,7 +5,10 @@ export function getFinalOutput(messages: Message[]): string {
 		const msg = messages[i];
 		if (msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
 		const texts = msg.content.filter((part) => part?.type === "text" && typeof part.text === "string");
-		if (texts.length) return texts.map((part) => (part as { text: string }).text).join("");
+		if (texts.length === 0) continue;
+		const joined = texts.map((part) => (part as { text: string }).text).join("");
+		// 跳过只有空白的文本块（例如伴随 toolCall 的空字符串），避免遮蔽前一条有效回答。
+		if (joined.trim().length > 0) return joined;
 	}
 	return "";
 }

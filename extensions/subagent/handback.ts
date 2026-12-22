@@ -94,12 +94,14 @@ function validate(raw: unknown): HandbackExtraction {
 	};
 }
 
-/** 取消息流中最后一次 handback 调用；未调用返回 undefined。 */
+/** 取消息流中最后一次 assistant 发起的有效 handback 调用；未调用返回 undefined。 */
 export function extractHandback(messages: readonly Message[]): HandbackExtraction | undefined {
 	let found = false;
 	let last: unknown;
 	for (const message of messages) {
-		if (!Array.isArray(message.content)) continue;
+		if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+		const stopReason = "stopReason" in message ? message.stopReason : undefined;
+		if (stopReason === "error" || stopReason === "aborted" || stopReason === "length") continue;
 		for (const block of message.content) {
 			if (!block || typeof block !== "object") continue;
 			const item = block as { type?: unknown; name?: unknown; arguments?: unknown };
