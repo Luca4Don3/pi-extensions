@@ -430,3 +430,73 @@ test("owner 已退出时仍标记 interrupted", () => {
 	assert.ok(loaded);
 	assert.equal(loaded.status, "interrupted");
 });
+
+test("普通后台任务回传 worktree 分支与失败 errorMessage", () => {
+	const job = backgroundModule.createBackgroundJob("bg", "wt task");
+	backgroundModule.completeBackgroundJob(job, {
+		agent: "bg",
+		agentSource: "project",
+		task: "wt task",
+		exitCode: 1,
+		messages: [],
+		stderr: "",
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
+		failureKind: "acceptance",
+		stopReason: "acceptance",
+		errorMessage: "验收命令失败",
+		worktree: { path: "/tmp/wt", repo: dir, branch: "pi-agent-abc", mergeCommand: "git merge pi-agent-abc" },
+	});
+	assert.equal(job.status, "failed");
+	assert.equal(job.error, "验收命令失败");
+	assert.equal(job.worktreeBranch, "pi-agent-abc");
+	assert.equal(job.worktreeMergeCommand, "git merge pi-agent-abc");
+});
+
+test("已结束任务拒绝 reply 且 wait_agent 立即返回", async () => {
+	const job = backgroundModule.createBackgroundJob("bg", "done job");
+	backgroundModule.completeBackgroundJob(job, {
+		agent: "bg",
+		agentSource: "project",
+		task: "done job",
+		exitCode: 0,
+		messages: [{ role: "assistant", content: [{ type: "text", text: "ok" }] }],
+		stderr: "",
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 1 },
+	});
+	const rep = await jobs({ action: "reply", jobId: job.id, replyTo: "q1", text: "hi" });
+	assert.equal(rep.isError, true);
+	assert.match(rep.content[0].text, /不在运行中/);
+
+	const started = Date.now();
+	const waited = await jobs({ action: "wait_agent", jobId: job.id, timeoutMs: 5000 });
+	assert.equal(waited.isError, true);
+	assert.match(waited.content[0].text, /已结束/);
+	assert.ok(Date.now() - started < 1000);
+});
+
+test("subagent-message 按 agent 名称寻址优先匹配唯一运行中的任务", async () => {
+	const old1 = backgroundModule.createBackgroundJob("unique-worker", "old1");
+	backgroundModule.completeBackgroundJob(old1, {
+		agent: "unique-worker",
+		agentSource: "project",
+		task: "old1",
+		exitCode: 0,
+		messages: [{ role: "assistant", content: [{ type: "text", text: "done" }] }],
+		stderr: "",
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 1 },
+	});
+	const active = backgroundModule.createBackgroundJob("unique-worker", "active");
+	const sender = backgroundModule.createBackgroundJob("sender-agent", "send");
+	const messageTool = tools.find((t) => t.name === "subagent-message");
+	const previous = process.env.PI_SUBAGENT_JOB_ID;
+	process.env.PI_SUBAGENT_JOB_ID = sender.id;
+	try {
+		const res = await messageTool.execute("id", { text: "hello active", to: "unique-worker" }, undefined, undefined, ctx);
+		assert.match(res.content[0].text, new RegExp(active.id));
+	} finally {
+		if (previous === undefined) delete process.env.PI_SUBAGENT_JOB_ID;
+		else process.env.PI_SUBAGENT_JOB_ID = previous;
+		await jobs({ action: "cancel", jobId: active.id });
+		await jobs({ action: "cancel", jobId: sender.id });
+	}
+});

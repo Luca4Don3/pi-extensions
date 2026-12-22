@@ -10,10 +10,10 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { compactText } from "./format.js";
-import { getFinalOutput } from "./message-output.js";
+import { compactResultForDetails, compactText, resultOutput } from "./format.js";
 import { isFailedResult, type SingleResult } from "./types.js";
 import { JOB_ID_ENV } from "./env.js";
+import { isLiveSession } from "./live-runner.js";
 import { mailboxDirectory } from "./mailbox.js";
 
 export const BACKGROUND_JOB_DIR_ENV = "PI_SUBAGENT_JOB_DIR";
@@ -184,17 +184,22 @@ function toStored(job: BackgroundJob): StoredJob {
 }
 
 function persist(job: BackgroundJob): void {
+	const root = backgroundJobRoot();
+	const tmp = path.join(root, `.tmp-${randomUUID()}`);
 	try {
-		const root = backgroundJobRoot();
 		fs.mkdirSync(root, { recursive: true, mode: 0o700 });
 		const target = jobFile(job.id, root);
-		const tmp = path.join(root, `.tmp-${randomUUID()}`);
 		fs.writeFileSync(tmp, JSON.stringify(toStored(job)), {
 			encoding: "utf8",
 			mode: 0o600,
 		});
 		fs.renameSync(tmp, target);
 	} catch {
+		try {
+			fs.unlinkSync(tmp);
+		} catch {
+			// ignore
+		}
 		// 持久化是续聊增强，失败不应影响当前任务。
 	}
 }
@@ -284,19 +289,36 @@ function scanDiskJobs(pruneExpired: boolean): void {
 		return;
 	}
 	const maxAgeMs = backgroundJobMaxAgeMs();
-	if (pruneExpired) {
-		// 新 job 先加载，续聊共享的 sessionDir 不会被旧 job 的过期清理误删。
-		entries.sort((a, b) => {
-			try {
-				return fs.statSync(path.join(root, b.name)).mtimeMs - fs.statSync(path.join(root, a.name)).mtimeMs;
-			} catch {
-				return 0;
-			}
-		});
+	const jsonFiles = entries.filter((entry) => entry.isFile() && entry.name.endsWith(".json"));
+	const diskFileNames = new Set(jsonFiles.map((entry) => entry.name));
+	const ordered = pruneExpired
+		? jsonFiles
+				.map((entry) => {
+					const full = path.join(root, entry.name);
+					let mtimeMs = 0;
+					try {
+						mtimeMs = fs.statSync(full).mtimeMs;
+					} catch {
+						mtimeMs = 0;
+					}
+					return { full, mtimeMs };
+				})
+				// 新 job 先加载，续聊共享的 sessionDir 不会被旧 job 的过期清理误删。
+				.sort((a, b) => b.mtimeMs - a.mtimeMs)
+				.map((item) => item.full)
+		: jsonFiles.map((entry) => path.join(root, entry.name));
+
+	for (const full of ordered) {
+		syncJobFromFile(full, maxAgeMs, pruneExpired);
 	}
-	for (const entry of entries) {
-		if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
-		syncJobFromFile(path.join(root, entry.name), maxAgeMs, pruneExpired);
+	if (!pruneExpired) {
+		// 回收已被其他进程清理掉的非本进程 job，防止内存 Map 无限增长。
+		for (const [id, job] of jobs) {
+			if (job.ownerPid === process.pid) continue;
+			if (!diskFileNames.has(`${safeJobId(id)}.json`)) {
+				jobs.delete(id);
+			}
+		}
 	}
 }
 
@@ -309,7 +331,8 @@ function ensureLoaded(): void {
 function pruneJobs(): void {
 	if (jobs.size <= MAX_RETAINED_JOBS) return;
 	const removable = [...jobs.values()]
-		.filter((job) => job.status !== "running")
+		// 活跃的 live 会话即便处于空闲（status === completed）也仍在运行 RPC 子进程，不能删除其 sessionDir/mailbox。
+		.filter((job) => job.status !== "running" && !isLiveSession(job.id))
 		.sort((a, b) => (a.finishedAt ?? a.startedAt) - (b.finishedAt ?? b.startedAt));
 	for (const job of removable) {
 		if (jobs.size <= MAX_RETAINED_JOBS) break;
@@ -334,7 +357,6 @@ export function createBackgroundJob(
 	options: NewBackgroundJobOptions = {},
 ): BackgroundJob {
 	ensureLoaded();
-	pruneJobs();
 	const id = `bg-${randomUUID().slice(0, 8)}`;
 	const sessionId = options.sessionId ?? `sub-${randomUUID().replace(/-/g, "").slice(0, 12)}`;
 	const sessionDir =
@@ -365,7 +387,9 @@ export function createBackgroundJob(
 		followUps: options.followUps ? [...options.followUps] : [],
 		mailbox: [],
 	};
+	// 先注册再清理：续聊复用旧 job 的 sessionDir 时，pruneJobs 才能识别该 sessionDir 正在被共享而不误删。
 	jobs.set(id, job);
+	pruneJobs();
 	persist(job);
 	return job;
 }
@@ -395,11 +419,17 @@ function finishPersisted(job: BackgroundJob, status: BackgroundStatus, result?: 
 	job.status = status;
 	job.finishedAt = Date.now();
 	if (result) {
-		job.result = result;
-		job.resultText = compactText(getFinalOutput(result.messages), 2000, "background output");
+		// 仅保留压缩后的 SingleResult，避免 50 个历史 job 长期占用上百 MB 原始消息内存。
+		job.result = compactResultForDetails(result, 3000);
+		job.resultText = compactText(resultOutput(result), 2000, "background output");
 		job.failureKind = result.failureKind;
 		job.stopReason = result.stopReason;
 		job.artifactPath = result.artifactPath;
+		if (result.worktree?.branch) job.worktreeBranch = result.worktree.branch;
+		if (result.worktree?.mergeCommand) job.worktreeMergeCommand = result.worktree.mergeCommand;
+		if (status === "failed" && result.errorMessage && !job.error) {
+			job.error = result.errorMessage;
+		}
 	}
 	persist(job);
 }
@@ -426,6 +456,11 @@ export function markBackgroundRunning(job: BackgroundJob): void {
 	job.status = "running";
 	job.finishedAt = undefined;
 	job.error = undefined;
+	job.result = undefined;
+	job.resultText = undefined;
+	job.failureKind = undefined;
+	job.stopReason = undefined;
+	job.artifactPath = undefined;
 	persist(job);
 }
 
@@ -440,9 +475,10 @@ export function failBackgroundJob(job: BackgroundJob, error: unknown): void {
 }
 
 export function addMailboxMessage(id: string, text: string, from?: string): boolean {
-	ensureLoaded();
-	const job = jobs.get(id);
+	const job = getBackgroundJob(id);
 	if (!job) return false;
+	// 非本进程拥有的 job 不覆写其主元数据文件，文件邮箱（mailbox.ts）为跨进程唯一真相源。
+	if (job.ownerPid && job.ownerPid !== process.pid) return true;
 	job.mailbox.push({ text, from: from?.trim() || undefined, ts: Date.now() });
 	if (job.mailbox.length > 50) job.mailbox.shift();
 	persist(job);
@@ -450,9 +486,10 @@ export function addMailboxMessage(id: string, text: string, from?: string): bool
 }
 
 export function queueBackgroundTask(id: string, task: string): "queued" | "not-running" | "full" {
-	ensureLoaded();
-	const job = jobs.get(id);
+	const job = getBackgroundJob(id);
 	if (!job || job.status !== "running") return "not-running";
+	// 跨进程任务无法由当前进程出队，拒绝写入以免静默丢任务并覆写远端元数据。
+	if (job.ownerPid && job.ownerPid !== process.pid) return "not-running";
 	if (job.followUps.length >= MAX_FOLLOW_UPS) return "full";
 	job.followUps.push(task);
 	persist(job);
@@ -473,19 +510,26 @@ export function drainQueuedTasks(job: BackgroundJob): string[] {
 }
 
 export function cancelBackgroundJob(id: string): boolean {
-	ensureLoaded();
-	const job = jobs.get(id);
+	const job = getBackgroundJob(id);
 	if (!job || job.status !== "running") return false;
 	// 另一个仍存活的进程拥有的 job 不能由本进程 abort；否则只会改本地状态。
-	if (job.ownerPid && job.ownerPid !== process.pid && isProcessAlive(job.ownerPid)) return false;
+	if (job.ownerPid && job.ownerPid !== process.pid) {
+		if (isProcessAlive(job.ownerPid)) return false;
+		// owner 已退出：将孤儿任务标为 interrupted 并落盘，而不是 abort 一个空的本地 controller。
+		finishPersisted(job, "interrupted");
+		return true;
+	}
 	job.controller.abort();
 	return true;
 }
 
 export function cancelAllBackgroundJobs(): void {
-	ensureLoaded();
+	// 本会话未触碰过后台任务时无需在 session_shutdown 扫盘。
+	if (!loaded && jobs.size === 0) return;
 	for (const job of jobs.values()) {
-		if (job.status === "running") job.controller.abort();
+		if (job.status === "running" && (!job.ownerPid || job.ownerPid === process.pid)) {
+			job.controller.abort();
+		}
 	}
 }
 
