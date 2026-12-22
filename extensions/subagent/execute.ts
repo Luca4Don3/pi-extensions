@@ -42,6 +42,7 @@ import {
 	failBackgroundJob,
 	getBackgroundJob,
 	isBackgroundSessionRunning,
+	listTeamJobs,
 	markBackgroundCancelled,
 	markBackgroundRunning,
 	recordBackgroundWorktree,
@@ -51,6 +52,7 @@ import {
 } from "./background.js";
 import { notifyBackgroundJob, notifySupervisorQuestion } from "./background-tool.js";
 import { attachParentStatusSink, extractProgressFromResult } from "./live-status.js";
+import { buildTeamRosterPrompt, normalizeTeamName } from "./team.js";
 import { persistResultArtifact, recordRunAudit } from "./post-run.js";
 import { startLiveSession } from "./live-runner.js";
 import { inferWrites } from "./write-lock.js";
@@ -316,9 +318,31 @@ export async function executeSubagent(
 				}
 			}
 
-			if (params.background && (hasTasks || hasChain)) {
+			const normalizedTeam = normalizeTeamName(params.team);
+			if (normalizedTeam.error) {
 				return {
-					content: [{ type: "text", text: "background 仅支持 single 模式；parallel/chain 请使用前台等待。" }],
+					content: [{ type: "text", text: normalizedTeam.error }],
+					details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
+					isError: true,
+				};
+			}
+			const teamName = normalizedTeam.name;
+			if (teamName && !params.background) {
+				return {
+					content: [{ type: "text", text: "team 仅支持与 background:true 配合使用（需要 jobId 与团队邮箱）。" }],
+					details: makeDetails(hasChain ? "chain" : hasTasks ? "parallel" : "single")([]),
+					isError: true,
+				};
+			}
+
+			if (params.background && (hasChain || (hasTasks && !teamName))) {
+				return {
+					content: [
+						{
+							type: "text",
+							text: "background 仅支持 single（或配合 team 参数以 parallel 方式启动整个团队）；chain 请使用前台等待。",
+						},
+					],
 					details: makeDetails("single")([]),
 					isError: true,
 				};
@@ -574,16 +598,36 @@ export async function executeSubagent(
 					parentJobId?: string;
 					resumedFromJobId?: string;
 					followUps?: string[];
+					team?: string;
+					precreatedJob?: BackgroundJob;
+					teamRoster?: string;
+					modelConfig?: ResolvedModelConfig;
+					forkTurns?: number;
+					codemode?: boolean;
 				} = {},
 			) => {
 				if (ctx.hasUI && ctx.ui) attachParentStatusSink(ctx.ui);
-				const job = createBackgroundJob(agentName, task, {
-					cwd: options.cwd ?? ctx.cwd,
-					...(options.session ? { sessionId: options.session.id, sessionDir: options.session.dir } : {}),
-					...(options.parentJobId ? { parentJobId: options.parentJobId } : {}),
-					...(options.resumedFromJobId ? { resumedFromJobId: options.resumedFromJobId } : {}),
-					...(options.followUps?.length ? { followUps: options.followUps } : {}),
-				});
+				const job =
+					options.precreatedJob ??
+					createBackgroundJob(agentName, task, {
+						cwd: options.cwd ?? ctx.cwd,
+						...(options.team ? { team: options.team } : {}),
+						...(options.session ? { sessionId: options.session.id, sessionDir: options.session.dir } : {}),
+						...(options.parentJobId ? { parentJobId: options.parentJobId } : {}),
+						...(options.resumedFromJobId ? { resumedFromJobId: options.resumedFromJobId } : {}),
+						...(options.followUps?.length ? { followUps: options.followUps } : {}),
+					});
+				const effectiveTeam = options.team ?? job.team;
+				const teamRoster =
+					options.teamRoster ??
+					(effectiveTeam
+						? buildTeamRosterPrompt({
+								team: effectiveTeam,
+								selfJobId: job.id,
+								selfAgent: agentName,
+								members: listTeamJobs(effectiveTeam),
+							})
+						: undefined);
 				const controls = {
 					recordUsage,
 					timeoutMs: resolveTimeout(agentName),
@@ -592,8 +636,9 @@ export async function executeSubagent(
 					skipAcceptance,
 					worktree: params.worktree,
 					maxTurns: resolveMaxTurns(agentName),
-					codemode: params.codemode,
-					parentContext: getForkContext(agentName, params.forkTurns),
+					codemode: options.codemode ?? params.codemode,
+					parentContext: getForkContext(agentName, options.forkTurns ?? params.forkTurns),
+					teamRoster,
 					session: { id: job.sessionId, dir: job.sessionDir },
 					jobId: job.id,
 					onSupervisorQuestion: ({ questionId, question }: { questionId: string; question: string }) =>
@@ -616,7 +661,7 @@ export async function executeSubagent(
 					job.controller.signal,
 					onBackgroundUpdate,
 					makeDetails("single"),
-					modelConfigs[0],
+					options.modelConfig ?? modelConfigs[0],
 					getAgentOutputLimit(agentName),
 					controls,
 				)
@@ -650,6 +695,7 @@ export async function executeSubagent(
 								}
 								launchBackground(agentName, next, {
 									cwd: job.cwd,
+									...(job.team ? { team: job.team } : {}),
 									session: { id: job.sessionId, dir: job.sessionDir },
 									parentJobId: job.id,
 									followUps: rest,
@@ -743,7 +789,19 @@ export async function executeSubagent(
 					}
 				}
 				if (ctx.hasUI && ctx.ui) attachParentStatusSink(ctx.ui);
-				const job = createBackgroundJob(selectedAgent, params.task, { cwd: liveCwd, live: true });
+				const job = createBackgroundJob(selectedAgent, params.task, {
+					cwd: liveCwd,
+					live: true,
+					...(teamName ? { team: teamName } : {}),
+				});
+				const liveTeamRoster = teamName
+					? buildTeamRosterPrompt({
+							team: teamName,
+							selfJobId: job.id,
+							selfAgent: selectedAgent,
+							members: listTeamJobs(teamName),
+						})
+					: undefined;
 				let turnStartedAt = Date.now();
 				const callbacks = {
 					onRunning: () => {
@@ -790,6 +848,7 @@ export async function executeSubagent(
 							modelConfig: modelConfigs[0],
 							maxOutputChars: getAgentOutputLimit(selectedAgent),
 							parentContext: getForkContext(selectedAgent, params.forkTurns),
+							teamRoster: liveTeamRoster,
 							codemode: params.codemode,
 							timeoutMs: resolveTimeout(selectedAgent),
 							session: { id: job.sessionId, dir: job.sessionDir },
@@ -844,6 +903,46 @@ export async function executeSubagent(
 				};
 			}
 
+			if (params.background && hasTasks && teamName && resolvedTasks) {
+				if (ctx.hasUI && ctx.ui) attachParentStatusSink(ctx.ui);
+				// 先批量注册全部团队成员，确保每个成员启动时都能拿到完整的同级成员表。
+				const precreated = resolvedTasks.map((item) =>
+					createBackgroundJob(item.agent, item.task, {
+						cwd: item.cwd ?? ctx.cwd,
+						team: teamName,
+					}),
+				);
+				const members = listTeamJobs(teamName);
+				const launched = resolvedTasks.map((item, idx) => {
+					const job = precreated[idx];
+					const roster = buildTeamRosterPrompt({
+						team: teamName,
+						selfJobId: job.id,
+						selfAgent: item.agent,
+						members,
+					});
+					return launchBackground(item.agent, item.task, {
+						cwd: item.cwd ?? ctx.cwd,
+						team: teamName,
+						precreatedJob: job,
+						teamRoster: roster,
+						modelConfig: modelConfigs[idx],
+						forkTurns: item.forkTurns,
+						codemode: item.codemode,
+					});
+				});
+				const memberLines = launched.map((job) => `- ${job.id} (${job.agent})`).join("\n");
+				return {
+					content: [
+						{
+							type: "text",
+							text: `团队 ${teamName} 已后台启动（${launched.length} 成员）：\n${memberLines}\n用 subagent-jobs action:"team" team:"${teamName}" 查看状态，成员间可通过 subagent-message 点对点通信或 to:"team" 广播。`,
+						},
+					],
+					details: makeDetails("parallel")([]),
+				};
+			}
+
 			if (params.background) {
 				if (!selectedAgent || !params.task) {
 					return {
@@ -854,6 +953,7 @@ export async function executeSubagent(
 				}
 				const job = launchBackground(selectedAgent, params.task, {
 					cwd: params.cwd ?? resumeCwd ?? ctx.cwd,
+					...(teamName ? { team: teamName } : {}),
 					session: resumeSession,
 					...(resumeJob
 						? { parentJobId: resumeJob.parentJobId, resumedFromJobId: resumeJob.id }
@@ -863,7 +963,7 @@ export async function executeSubagent(
 					content: [
 						{
 							type: "text",
-							text: `后台 subagent 已启动：${job.id}（${selectedAgent}）。用 subagent-jobs 查询状态或等待结果；完成后会收到通知。`,
+							text: `后台 subagent 已启动：${job.id}（${selectedAgent}${teamName ? ` · team=${teamName}` : ""}）。用 subagent-jobs 查询状态或等待结果；完成后会收到通知。`,
 						},
 					],
 					details: makeDetails("single")([]),

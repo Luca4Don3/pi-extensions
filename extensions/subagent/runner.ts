@@ -253,6 +253,7 @@ async function runSingleAgentUnqueued(
 			cwd: effectiveCwd,
 			maxOutputChars,
 			parentContext: controls.parentContext,
+			teamRoster: controls.teamRoster,
 		});
 		if (boundedSystemPrompt.trim()) {
 			const tmp = await writeTempPromptFile(agent.name, boundedSystemPrompt);

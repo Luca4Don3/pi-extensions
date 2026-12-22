@@ -4,6 +4,7 @@ import {
 	cancelBackgroundJob,
 	getBackgroundJob,
 	listBackgroundJobs,
+	listTeamJobs,
 	queueBackgroundTask,
 	type BackgroundJob,
 } from "./background.js";
@@ -12,6 +13,7 @@ import type { BackgroundJobsParamsType } from "./params.js";
 import { isLiveSession, sendLiveTask, stopLiveSession } from "./live-runner.js";
 import { formatLiveProgress } from "./live-status.js";
 import { appendMailboxMessage, countMailboxMessages, readMailboxMessages, waitForMailboxMessage } from "./mailbox.js";
+import { formatTeamOverview } from "./team.js";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 300_000;
 
@@ -29,7 +31,7 @@ function formatJob(job: BackgroundJob, includeOutput = false): string {
 	const mailboxCount = fileMailbox.length || job.mailbox.length;
 	const liveSummary = job.status === "running" ? formatLiveProgress(job.liveProgress) : "";
 	const lines = [
-		`- ${job.id} · ${job.agent} · ${statusLabel(job)}${liveSummary ? ` (${liveSummary})` : ""} · ${elapsed.toFixed(1)}s · ${job.path}${job.parentJobId ? ` · parent=${job.parentJobId}` : ""}${job.followUps.length ? ` · queued=${job.followUps.length}` : ""}${mailboxCount ? ` · mailbox=${mailboxCount}` : ""}`,
+		`- ${job.id} · ${job.agent} · ${statusLabel(job)}${liveSummary ? ` (${liveSummary})` : ""} · ${elapsed.toFixed(1)}s · ${job.path}${job.team ? ` · team=${job.team}` : ""}${job.parentJobId ? ` · parent=${job.parentJobId}` : ""}${job.followUps.length ? ` · queued=${job.followUps.length}` : ""}${mailboxCount ? ` · mailbox=${mailboxCount}` : ""}`,
 		`  task: ${job.task.replace(/\s+/g, " ").trim().slice(0, 160)}`,
 	];
 	if (!includeOutput) return lines.join("\n");
@@ -102,7 +104,7 @@ export function formatJobTree(jobs: readonly BackgroundJob[]): string {
 				questionMark = pendingQuestions > 0 ? ` · 待回复=${pendingQuestions}` : "";
 			}
 			const liveNote = job.status === "running" ? formatLiveProgress(job.liveProgress) : "";
-			lines.push(`${"  ".repeat(depth)}- ${job.id} · ${job.agent} · ${statusLabel(job)}${liveNote ? ` (${liveNote})` : ""} · ${job.task.replace(/\s+/g, " ").slice(0, 60)}${questionMark}${handback}`);
+			lines.push(`${"  ".repeat(depth)}- ${job.id} · ${job.agent} · ${statusLabel(job)}${liveNote ? ` (${liveNote})` : ""}${job.team ? ` · team=${job.team}` : ""} · ${job.task.replace(/\s+/g, " ").slice(0, 60)}${questionMark}${handback}`);
 			walk(job.id, depth + 1, seen);
 		}
 	};
@@ -163,21 +165,36 @@ export async function executeBackgroundJobs(
 	params: BackgroundJobsParamsType,
 	signal?: AbortSignal,
 ): Promise<{ text: string; isError: boolean }> {
-	if (params.action === "list") {
+	const teamFilter = params.team?.trim();
+	if (params.action === "team") {
 		const jobs = listBackgroundJobs();
-		if (jobs.length === 0) return { text: "没有后台 subagent 任务。", isError: false };
-		return { text: `后台任务（${jobs.length}）：\n${jobs.map((job) => formatJob(job)).join("\n")}`, isError: false };
+		const text = formatTeamOverview(jobs, teamFilter);
+		return { text, isError: Boolean(teamFilter && text.startsWith("未找到团队")) };
+	}
+	if (params.action === "list") {
+		const jobs = teamFilter ? listTeamJobs(teamFilter) : listBackgroundJobs();
+		if (jobs.length === 0) {
+			return { text: teamFilter ? `团队 ${teamFilter} 没有后台任务。` : "没有后台 subagent 任务。", isError: false };
+		}
+		return {
+			text: `${teamFilter ? `团队 ${teamFilter} 任务` : "后台任务"}（${jobs.length}）：\n${jobs.map((job) => formatJob(job)).join("\n")}`,
+			isError: false,
+		};
 	}
 	if (params.action === "tree") {
-		const jobs = listBackgroundJobs();
-		return { text: `后台任务树（${jobs.length}）：\n${formatJobTree(jobs)}`, isError: false };
+		const jobs = teamFilter ? listTeamJobs(teamFilter) : listBackgroundJobs();
+		return {
+			text: `${teamFilter ? `团队 ${teamFilter} 任务树` : "后台任务树"}（${jobs.length}）：\n${formatJobTree(jobs)}`,
+			isError: false,
+		};
 	}
 	if (params.action === "graph") {
-		const jobs = listBackgroundJobs();
+		const jobs = teamFilter ? listTeamJobs(teamFilter) : listBackgroundJobs();
 		return {
 			text: JSON.stringify(
 				jobs.map((job) => ({
 					id: job.id,
+					team: job.team,
 					parentJobId: job.parentJobId,
 					rootJobId: job.rootJobId,
 					depth: job.depth,
@@ -192,6 +209,26 @@ export async function executeBackgroundJobs(
 				null,
 				2,
 			),
+			isError: false,
+		};
+	}
+	if (params.action === "message" && !params.jobId && teamFilter) {
+		if (!params.text?.trim()) return { text: "message 需要提供 text。", isError: true };
+		const members = listTeamJobs(teamFilter).filter((job) => job.status === "running");
+		if (members.length === 0) {
+			return { text: `团队 ${teamFilter} 当前没有运行中的成员。`, isError: true };
+		}
+		const text = params.text.trim();
+		const sender = params.fromJobId?.trim() || "parent";
+		for (const member of members) {
+			addMailboxMessage(member.id, text, params.fromJobId);
+			appendMailboxMessage(member.id, { from: sender, to: member.id, text });
+			if (member.live) {
+				sendLiveTask(member.id, text);
+			}
+		}
+		return {
+			text: `已向团队 ${teamFilter} 的 ${members.length} 个运行中成员广播消息（${members.map((m) => m.id).join(", ")}）。`,
 			isError: false,
 		};
 	}

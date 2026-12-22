@@ -34,6 +34,7 @@ pi 工具调用
 | `pi-cli.ts` | Pi 入口识别、子进程命令与 live CLI 解析 |
 | `skill-paths.ts` | 技能名称/路径解析与 fail-closed 校验 |
 | `handback.ts` | handback 参数校验、消息提取与完成契约提示 |
+| `team.ts` | Agent Teams 成员表构造、同级消息路由/广播与团队视图格式化 |
 | `limiter.ts` | 共享池与 per-agent 并发池 |
 | `write-lock.ts` | 进程内 + 跨进程写锁 |
 | `worktree.ts` | opt-in git worktree 隔离 |
@@ -58,7 +59,7 @@ pi 工具调用
 
 ## 权限边界
 
-**模型可控**：`agent`、`agentTags`、`task`、`tasks`、`chain`、`agentScope`、`model`、`thinking`、`codemode`、`forkTurns`、`background`、`live`、`taskId`、`maxTurns`、`timeoutMs`、`chainTimeoutMs`、`worktree`、`acceptance`、`maxOutputChars`、`maxPreviousChars`、`cwd`、`confirmProjectAgents`。
+**模型可控**：`agent`、`agentTags`、`task`、`tasks`、`chain`、`agentScope`、`model`、`thinking`、`codemode`、`forkTurns`、`background`、`live`、`team`、`taskId`、`maxTurns`、`timeoutMs`、`chainTimeoutMs`、`worktree`、`acceptance`、`maxOutputChars`、`maxPreviousChars`、`cwd`、`confirmProjectAgents`。
 
 **只能由宿主或 agent 文件决定**（内置角色可被同名 user/project 覆盖）：
 
@@ -79,7 +80,7 @@ pi 工具调用
 7. **后台任务**：`background: true` 立即返回 jobId；job 元数据与子 session 落盘，重启后旧 running 标记 interrupted；`taskId` 可续聊；session_shutdown 等待收尾；支持 single
 8. **live RPC**：`background + live` 使用 `pi --mode rpc` 长连接；写锁/verify/JSON 按轮执行；`send` 运行中 steer；worktree 在 close/退出时提交并清理
 9. **线程图**：job 记录 `rootJobId`/`depth`/`path`/`resumedFromJobId`；`graph` 输出完整图
-10. **双向 mailbox**：文件邮箱保存在 job 目录，`subagent-message`/`subagent-inbox` 与父代理 `inbox`/`wait_agent` 互通，单 job 最多保留 200 条
+10. **双向 mailbox 与 Agent Teams**：文件邮箱保存在 job 目录，`subagent-message`/`subagent-inbox` 与父代理 `inbox`/`wait_agent` 互通，单 job 最多保留 200 条；传入 `team` + `background: true` 时支持 single/live 或 `parallel` 批量拉起团队，自动向每个成员注入同级成员表（sibling roster），支持同团队按角色名/jobId 点对点通信、`to: "team"` 成员广播、`subagent-jobs action: "team"` 团队视图与父代理按 `team` 广播
 11. **任务树 UI 与实时状态流**：`/subagent-jobs` 与 `tree` 展示层级、实时进度和 handback；运行中的后台/live 子代理通过 `live-status.ts` 节流同步到父会话 `setStatus`/`setWidget`，全部结束或 `session_shutdown` 时自动清除
 12. **Magpie 默认**：默认关闭，`PI_SUBAGENT_MAGPIE_ROUTING=true` 时读取 Pi settings / 远端 Magpie 配置；本地 registry 缺失路由组时查询远端 `/v1/models`（30 秒缓存）
 13. **分类器 tripwire**：`inputClassifier` 在 spawn 前调用 decision model，失败/命中阈值 fail closed；用量计入预算

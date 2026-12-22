@@ -144,8 +144,9 @@ export async function buildBoundedSystemPrompt(options: {
 	cwd: string;
 	maxOutputChars: number;
 	parentContext?: string;
+	teamRoster?: string;
 }): Promise<string> {
-	const { agent, cwd, maxOutputChars, parentContext } = options;
+	const { agent, cwd, maxOutputChars, parentContext, teamRoster } = options;
 	const preloaded = agent.defaultReads?.length ? await readDefaultReads(cwd, agent.defaultReads) : undefined;
 	const gitStatus = agent.gitStatus ? await readGitStatus(cwd) : undefined;
 	return [
@@ -153,6 +154,7 @@ export async function buildBoundedSystemPrompt(options: {
 		preloaded?.text,
 		gitStatus ? `## Git status\n\n\`\`\`\n${gitStatus}\n\`\`\`` : undefined,
 		parentContext,
+		teamRoster,
 		buildSubagentOutputPolicy(maxOutputChars),
 		agent.handback ? buildHandbackPolicy() : undefined,
 	]

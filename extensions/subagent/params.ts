@@ -99,7 +99,14 @@ export const SubagentParams = Type.Object({
 	forkTurns: ForkTurnsSchema,
 	background: Type.Optional(
 		Type.Boolean({
-			description: "在后台启动子代理并立即返回 jobId；仅支持 single。完成后会发送一条通知。",
+			description: "在后台启动子代理并立即返回 jobId；支持 single，或配合 team 参数以 parallel 方式启动整个团队。完成后会发送通知。",
+		}),
+	),
+	team: Type.Optional(
+		Type.String({
+			minLength: 1,
+			description:
+				"可选团队名称（1–64 位字母/数字/._-，需配合 background:true）；自动向子代理注入同团队成员表，支持同级按角色/jobId 点对点通信与 to:\"team\" 广播，并支持配合 tasks 批量拉起后台团队。",
 		}),
 	),
 	live: Type.Optional(
@@ -185,6 +192,7 @@ export const BackgroundJobsParams = Type.Object({
 		"list",
 		"tree",
 		"graph",
+		"team",
 		"status",
 		"wait",
 		"cancel",
@@ -197,8 +205,14 @@ export const BackgroundJobsParams = Type.Object({
 		"reply",
 	] as const, {
 		description:
-			"list/tree/graph: 查看任务；status: 查看详情；wait: 等待完成；cancel/interrupt: 取消；send: 续聊或 live steer；message/inbox/wait_agent: 邮箱收发与等待；reply: 回复子代理提问；close: 关闭 live 会话并收尾 worktree。",
+			"list/tree/graph/team: 查看任务或团队成员；status: 查看详情；wait: 等待完成；cancel/interrupt: 取消；send: 续聊或 live steer；message/inbox/wait_agent: 邮箱收发与等待（message 传 team 可广播）；reply: 回复子代理提问；close: 关闭 live 会话并收尾 worktree。",
 	}),
+	team: Type.Optional(
+		Type.String({
+			minLength: 1,
+			description: "按团队名称过滤（list/tree/graph/team），或在 message 时向该团队全部运行中成员广播。",
+		}),
+	),
 	jobId: Type.Optional(
 		Type.String({
 			minLength: 1,
@@ -229,7 +243,12 @@ export type BackgroundJobsParamsType = Static<typeof BackgroundJobsParams>;
 
 export const SubagentMessageParams = Type.Object({
 	text: Type.String({ minLength: 1, description: "要发送给父代理/团队的消息" }),
-	to: Type.Optional(Type.String({ minLength: 1, description: "可选目标 job 或 agent；不填表示父代理" })),
+	to: Type.Optional(
+		Type.String({
+			minLength: 1,
+			description: "可选目标：同级成员的 jobId 或 agent 名，\"team\" 表示向同团队全部运行中成员广播；不填表示发给父代理。",
+		}),
+	),
 });
 
 export const SubagentInboxParams = Type.Object({

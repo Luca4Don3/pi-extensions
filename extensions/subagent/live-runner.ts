@@ -49,6 +49,7 @@ export interface LiveInput {
 	modelConfig: ResolvedModelConfig;
 	maxOutputChars: number;
 	parentContext?: string;
+	teamRoster?: string;
 	codemode?: boolean;
 	timeoutMs: number;
 	session: { id: string; dir: string };
@@ -94,12 +95,15 @@ async function buildArgs(input: LiveInput): Promise<{ args: string[]; tempDir: s
 	const { agent, cwd, modelConfig } = input;
 	const handbackError = validateHandbackConfig(agent);
 	if (handbackError) throw new Error(handbackError);
+	const extraIncludeTools =
+		input.jobId && agent.extensions !== "none" ? ["subagent-message", "subagent-inbox"] : [];
 	const sharedCli = buildSharedCliArgs({
 		agent,
 		skillCwd: cwd,
 		modelConfig,
 		requestedCodemode: input.codemode,
 		session: input.session,
+		extraIncludeTools,
 		// live 无法在轮内转发 supervisor 提问。
 		extraExcludeTools: ["contact_supervisor"],
 	});
@@ -113,6 +117,7 @@ async function buildArgs(input: LiveInput): Promise<{ args: string[]; tempDir: s
 		cwd,
 		maxOutputChars: input.maxOutputChars,
 		parentContext: input.parentContext,
+		teamRoster: input.teamRoster,
 	});
 	const temp = await writeTempPromptFile(agent.name, prompt, "pi-subagent-rpc-");
 	const args = [...sharedCli.args, "--append-system-prompt", temp.filePath];
