@@ -6,23 +6,26 @@
  * verify、JSON 输出契约与 handback 按轮执行；worktree 在 close/退出时收尾提交。
  */
 
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
 import { RpcClient } from "@earendil-works/pi-coding-agent";
 import type { AgentConfig } from "./agents.js";
-import { buildSubagentOutputPolicy, parseStructuredOutput } from "./format.js";
 import { buildChildEnvironment, readSubagentDepth } from "./env.js";
-import { buildHandbackPolicy, extractHandback } from "./handback.js";
-import { readDefaultReads } from "./default-reads.js";
-import { readGitStatus } from "./git-status.js";
-import { getFinalOutput, hasTextOutput } from "./message-output.js";
-import { loadOutputSchema, validateAgainstSchema } from "./output-schema.js";
+import {
+	buildBoundedSystemPrompt,
+	buildSharedCliArgs,
+	cleanupTempPromptFile,
+	validateHandbackConfig,
+	writeTempPromptFile,
+} from "./launch-spec.js";
+import {
+	applyAcceptanceContract,
+	applyEmptyOutputCheck,
+	applyHandbackContract,
+	applyOutputSchemaContract,
+} from "./post-run.js";
 import { resolvePiCliPath } from "./pi-cli.js";
-import { resolveAgentSkills } from "./skill-paths.js";
 import { getWriteLock } from "./write-lock.js";
-import { runAcceptance, type AcceptanceExec } from "./acceptance.js";
+import type { AcceptanceExec } from "./acceptance.js";
 import type { ResolvedModelConfig } from "./model-config.js";
 import { accumulateUsage, buildUsageRecord, createUsageStats } from "./usage.js";
 import type { RecordUsage, SingleResult } from "./types.js";
@@ -85,103 +88,32 @@ const sessions = new Map<string, LiveSession>();
 /** 记录在途的 stop 操作，确保 cancel 与 session_shutdown 都能真正等待 client.stop 与 worktree 收尾。 */
 const stopping = new Map<string, Promise<void>>();
 
-function writePrompt(agentName: string, prompt: string): { dir: string; filePath: string } {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagent-rpc-"));
-	const safe = agentName.replace(/[^\w.-]+/g, "_");
-	const filePath = path.join(dir, `prompt-${safe}.md`);
-	fs.writeFileSync(filePath, prompt, { encoding: "utf8", mode: 0o600 });
-	return { dir, filePath };
-}
-
-function isCodemodeEnabled(agent: AgentConfig, requestedCodemode?: boolean): boolean {
-	const codemode = requestedCodemode ?? agent.codemode;
-	const denied = new Set((agent.disallowedTools ?? []).map((tool) => tool.trim()).filter(Boolean));
-	return (
-		!denied.has("codemode") &&
-		(codemode === true || (codemode === undefined && Boolean(agent.tools?.includes("codemode"))))
-	);
-}
-
-function toolArguments(agent: AgentConfig, requestedCodemode?: boolean): string[] {
-	const args: string[] = [];
-	const codemode = requestedCodemode ?? agent.codemode;
-	const denied = new Set((agent.disallowedTools ?? []).map((tool) => tool.trim()).filter(Boolean));
-	const codemodeEnabled = isCodemodeEnabled(agent, requestedCodemode);
-	const exclude = new Set<string>();
-	if (agent.tools && agent.tools.length > 0) {
-		let tools = agent.tools.filter((tool) => !denied.has(tool));
-		if (codemodeEnabled && !tools.includes("codemode")) tools = [...tools, "codemode"];
-		else if (codemode === false) tools = tools.filter((tool) => tool !== "codemode");
-		if (agent.handback && agent.extensions !== "none" && !denied.has("handback") && !tools.includes("handback")) {
-			tools = [...tools, "handback"];
-		}
-		if (tools.length > 0) args.push("--tools", tools.join(","));
-		else args.push("--no-tools");
-	} else if (agent.tools) {
-		args.push("--no-tools");
-	} else {
-		for (const tool of denied) exclude.add(tool);
-		const addTools: string[] = [];
-		if (codemodeEnabled) addTools.push("codemode");
-		if (agent.handback && agent.extensions !== "none" && !denied.has("handback")) addTools.push("handback");
-		if (addTools.length > 0) args.push("--tools", addTools.map((tool) => `+${tool}`).join(","));
-	}
-	if (!codemodeEnabled) exclude.add("codemode");
-	// live 无法在轮内转发 supervisor 提问。
-	exclude.add("contact_supervisor");
-	if (exclude.size > 0 && !(agent.tools && agent.tools.length === 0)) {
-		args.push("--exclude-tools", [...exclude].join(","));
-	}
-	return args;
-}
-
 async function buildArgs(input: LiveInput): Promise<{ args: string[]; tempDir: string; tempPromptPath: string }> {
 	const { agent, cwd, modelConfig } = input;
-	if (agent.handback) {
-		const denied = new Set((agent.disallowedTools ?? []).map((tool) => tool.trim()));
-		if (agent.extensions === "none") throw new Error("handback 需要加载扩展，但 agent 配置了 extensions: none。");
-		if (agent.tools !== undefined && agent.tools.length === 0) throw new Error("handback 需要工具，但 agent 配置了 tools: none。");
-		if (denied.has("handback")) throw new Error("handback 被 disallowedTools 禁用。");
+	const handbackError = validateHandbackConfig(agent);
+	if (handbackError) throw new Error(handbackError);
+	const sharedCli = buildSharedCliArgs({
+		agent,
+		skillCwd: cwd,
+		modelConfig,
+		requestedCodemode: input.codemode,
+		session: input.session,
+		// live 无法在轮内转发 supervisor 提问。
+		extraExcludeTools: ["contact_supervisor"],
+	});
+	if (sharedCli.missingSkills.length > 0) {
+		throw new Error(
+			`找不到技能：${sharedCli.missingSkills.join(", ")}。检查 .pi/skills、.agents/skills 或用户 skills 目录；也可以改用路径。`,
+		);
 	}
-	const resolvedSkills = resolveAgentSkills(agent.skills, cwd);
-	if (resolvedSkills.missing.length > 0) {
-		throw new Error(`找不到技能：${resolvedSkills.missing.join(", ")}。检查 .pi/skills、.agents/skills 或用户 skills 目录；也可以改用路径。`);
-	}
-	const args: string[] = [
-		"--session-id",
-		input.session.id,
-		"--session-dir",
-		input.session.dir,
-	];
-	if (agent.skills !== "inherit") {
-		args.push("--no-skills");
-		for (const skill of resolvedSkills.paths) {
-			args.push("--skill", skill);
-		}
-	}
-	args.push("--no-prompt-templates");
-	if (agent.inheritContextFiles === false) args.push("--no-context-files");
-	const codemodeEnabled = isCodemodeEnabled(agent, input.codemode);
-	if (agent.extensions === "none" && !agent.tools?.includes("subagent") && !codemodeEnabled) {
-		args.push("--no-extensions");
-	}
-	args.push("--model", modelConfig.model, "--thinking", modelConfig.thinkingLevel);
-	args.push(...toolArguments(agent, input.codemode));
-
-	const preloaded = agent.defaultReads?.length ? await readDefaultReads(cwd, agent.defaultReads) : undefined;
-	const gitStatus = agent.gitStatus ? await readGitStatus(cwd) : undefined;
-	const prompt = [
-		agent.systemPrompt.trim(),
-		preloaded?.text,
-		gitStatus ? `## Git status\n\n\`\`\`\n${gitStatus}\n\`\`\`` : undefined,
-		input.parentContext,
-		buildSubagentOutputPolicy(input.maxOutputChars),
-		agent.handback ? buildHandbackPolicy() : undefined,
-	]
-		.filter(Boolean)
-		.join("\n\n");
-	const temp = writePrompt(agent.name, prompt);
-	args.push("--append-system-prompt", temp.filePath);
+	const prompt = await buildBoundedSystemPrompt({
+		agent,
+		cwd,
+		maxOutputChars: input.maxOutputChars,
+		parentContext: input.parentContext,
+	});
+	const temp = await writeTempPromptFile(agent.name, prompt, "pi-subagent-rpc-");
+	const args = [...sharedCli.args, "--append-system-prompt", temp.filePath];
 	return { args, tempDir: temp.dir, tempPromptPath: temp.filePath };
 }
 
@@ -222,84 +154,9 @@ function makeResult(input: LiveInput, task: string, messages: Message[]): Single
 				: undefined) || "模型返回错误";
 		return result;
 	}
-	if (input.agent.handback && result.failureKind === undefined) {
-		const extracted = extractHandback(messages);
-		if (extracted === undefined) {
-			result.stopReason = "handback";
-			result.failureKind = "handback";
-			result.errorMessage = "子代理未调用 handback；完成契约要求提交结构化结果。";
-			return result;
-		}
-		if (!extracted.ok) {
-			result.stopReason = "handback";
-			result.failureKind = "handback";
-			result.errorMessage = `handback 参数非法：${extracted.error}`;
-			return result;
-		}
-		result.handback = extracted.value;
-	}
-	if (!result.handback && !hasTextOutput(messages)) {
-		result.stopReason = "empty";
-		result.failureKind = "empty";
-		result.errorMessage = "子代理未返回任何文本输出";
-	}
+	applyHandbackContract(input.agent.handback, result);
+	applyEmptyOutputCheck(result);
 	return result;
-}
-
-async function applyOutputContract(input: LiveInput, result: SingleResult): Promise<void> {
-	if (input.output !== "json" || result.exitCode !== 0 || result.failureKind) {
-		return;
-	}
-	let parsed: unknown;
-	try {
-		parsed = parseStructuredOutput(result.handback?.summary || getFinalOutput(result.messages));
-	} catch (error) {
-		result.failureKind = "schema";
-		result.stopReason = "schema";
-		result.errorMessage = `输出不是合法 JSON：${(error as Error).message}`;
-		return;
-	}
-	if (input.outputSchema) {
-		try {
-			const schema = await loadOutputSchema(input.outputSchema, input.cwd);
-			const errors = validateAgainstSchema(parsed, schema);
-			if (errors.length > 0) throw new Error(errors.slice(0, 5).join("; "));
-		} catch (error) {
-			result.failureKind = "schema";
-			result.stopReason = "schema";
-			result.errorMessage = `输出不符合 outputSchema：${(error as Error).message}`;
-			return;
-		}
-	}
-	result.structuredOutput = parsed;
-}
-
-async function applyAcceptance(input: LiveInput, result: SingleResult, signal: AbortSignal): Promise<void> {
-	const command = input.verify?.trim();
-	if (
-		!command ||
-		!input.exec ||
-		input.skipAcceptance ||
-		result.exitCode !== 0 ||
-		result.failureKind ||
-		(!result.handback && !hasTextOutput(result.messages)) ||
-		signal.aborted
-	) {
-		return;
-	}
-	const acceptance = await runAcceptance({
-		command,
-		cwd: input.cwd,
-		timeoutMs: input.verifyTimeoutMs ?? 5 * 60 * 1000,
-		signal,
-		exec: input.exec,
-	});
-	result.acceptance = acceptance;
-	if (!acceptance.passed) {
-		result.failureKind = "acceptance";
-		result.stopReason = "acceptance";
-		result.errorMessage = `验收命令失败（${command}，exit ${acceptance.exitCode}${acceptance.timedOut ? "，超时" : ""}）：${acceptance.output || "(无输出)"}`;
-	}
 }
 
 function withTimeoutAndAbort<T>(
@@ -338,7 +195,6 @@ function withTimeoutAndAbort<T>(
 		);
 	});
 }
-
 function createIdleWaiter(
 	client: RpcClient,
 	signal: AbortSignal,
@@ -440,8 +296,19 @@ async function runTurn(session: LiveSession, task: string): Promise<void> {
 			result.failureKind = "turns";
 			result.errorMessage = `子代理超过最大轮次 ${input.maxTurns}，已终止`;
 		}
-		await applyOutputContract(input, result);
-		await applyAcceptance(input, result, session.stopController.signal);
+		await applyOutputSchemaContract({ output: input.output, outputSchema: input.outputSchema, cwd: input.cwd }, result);
+		await applyAcceptanceContract(
+			{
+				verify: input.verify,
+				verifyTimeoutMs: input.verifyTimeoutMs ?? 5 * 60 * 1000,
+				cwd: input.cwd,
+				exec: input.exec,
+				skipAcceptance: input.skipAcceptance,
+				signal: session.stopController.signal,
+				unsetEnv: input.agent.unsetEnv,
+			},
+			result,
+		);
 		if (session.stopController.signal.aborted) return;
 		await callbacks.onResult(result);
 	};
@@ -470,21 +337,8 @@ function enqueueTurn(session: LiveSession, task: string): Promise<void> {
 	return next;
 }
 
-function cleanupTempFiles(tempPromptPath: string, tempDir: string): void {
-	try {
-		fs.unlinkSync(tempPromptPath);
-	} catch {
-		// ignore
-	}
-	try {
-		fs.rmdirSync(tempDir);
-	} catch {
-		// ignore
-	}
-}
-
 function cleanup(session: LiveSession): void {
-	cleanupTempFiles(session.tempPromptPath, session.tempDir);
+	cleanupTempPromptFile(session.tempPromptPath, session.tempDir);
 }
 
 export async function startLiveSession(input: LiveInput, callbacks: LiveCallbacks): Promise<LiveSession> {
@@ -515,7 +369,7 @@ export async function startLiveSession(input: LiveInput, callbacks: LiveCallback
 			await settleBeforeStop(client.abort());
 			await settleBeforeStop(client.stop());
 		}
-		cleanupTempFiles(tempPromptPath, tempDir);
+		cleanupTempPromptFile(tempPromptPath, tempDir);
 		throw error;
 	}
 	const session: LiveSession = {

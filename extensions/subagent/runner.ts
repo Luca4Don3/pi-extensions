@@ -1,30 +1,29 @@
 import { spawn } from "node:child_process";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
-import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import type { AgentConfig } from "./agents.js";
 import { DEFAULT_MAX_OUTPUT_CHARS, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS } from "./constants.js";
-import {
-	buildSubagentOutputPolicy,
-	compactText,
-	formatAvailableAgents,
-	formatDuration,
-	parseStructuredOutput,
-	resultOutput,
-} from "./format.js";
+import { compactText, formatAvailableAgents, formatDuration } from "./format.js";
 import { buildChildEnvironment, readSubagentDepth } from "./env.js";
-import { HANDBACK_TOOL, buildHandbackPolicy, extractHandback } from "./handback.js";
-import { readDefaultReads } from "./default-reads.js";
-import { readGitStatus } from "./git-status.js";
-import { loadOutputSchema, validateAgainstSchema } from "./output-schema.js";
+import {
+	buildBoundedSystemPrompt,
+	buildSharedCliArgs,
+	cleanupTempPromptFile,
+	validateHandbackConfig,
+	writeTempPromptFile,
+} from "./launch-spec.js";
+import {
+	applyAcceptanceContract,
+	applyEmptyOutputCheck,
+	applyHandbackContract,
+	applyOutputSchemaContract,
+	persistResultArtifact,
+	recordRunAudit,
+} from "./post-run.js";
 import { getAgentLimiter, sharedLimiter } from "./limiter.js";
-import { getFinalOutput, hasTextOutput } from "./message-output.js";
+import { getFinalOutput } from "./message-output.js";
 import { LineBuffer, MessageBuffer, TailBuffer, ToolIdBuffer } from "./output-buffer.js";
 import { waitForProcess } from "./process-lifecycle.js";
 import { resolvePiInvocation } from "./pi-cli.js";
-import { resolveAgentSkills } from "./skill-paths.js";
 import { describeSpawnFailure } from "./spawn-failure.js";
 import { accumulateUsage, buildUsageRecord, createUsageStats } from "./usage.js";
 import type { ResolvedModelConfig } from "./model-config.js";
@@ -36,23 +35,8 @@ import {
 	withFileWriteLock,
 } from "./write-lock.js";
 import { createWorktree, finalizeWorktree, type WorktreeInfo } from "./worktree.js";
-import { appendAudit, shouldPersistOutput, writeArtifact } from "./artifact.js";
-import {
-	DEFAULT_ACCEPTANCE_TIMEOUT_MS,
-	runAcceptance,
-	resolveAcceptanceTimeout,
-} from "./acceptance.js";
+import { DEFAULT_ACCEPTANCE_TIMEOUT_MS, resolveAcceptanceTimeout } from "./acceptance.js";
 import type { OnUpdateCallback, RunControls, SingleResult, SubagentDetails } from "./types.js";
-
-async function writePromptToTempFile(agentName: string, prompt: string): Promise<{ dir: string; filePath: string }> {
-	const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-subagent-"));
-	const safeName = agentName.replace(/[^\w.-]+/g, "_");
-	const filePath = path.join(tmpDir, `prompt-${safeName}.md`);
-	await withFileMutationQueue(filePath, async () => {
-		await fs.promises.writeFile(filePath, prompt, { encoding: "utf-8", mode: 0o600 });
-	});
-	return { dir: tmpDir, filePath };
-}
 
 export async function runSingleAgent(
 	defaultCwd: string,
@@ -180,122 +164,50 @@ async function runSingleAgentUnqueued(
 		Math.min(MAX_TIMEOUT_MS, Math.floor(controls.timeoutMs ?? agent.timeoutMs ?? DEFAULT_TIMEOUT_MS)),
 	);
 
-	if (agent.handback) {
-		const denied = new Set((agent.disallowedTools ?? []).map((tool) => tool.trim()));
-		const reason =
-			agent.extensions === "none"
-				? "handback 需要加载扩展，但 agent 配置了 extensions: none。"
-				: agent.tools !== undefined && agent.tools.length === 0
-					? "handback 需要工具，但 agent 配置了 tools: none。"
-					: denied.has(HANDBACK_TOOL)
-						? "handback 被 disallowedTools 禁用。"
-						: undefined;
-		if (reason) {
-			return {
-				agent: agentName,
-				agentSource: agent.source,
-				task,
-				exitCode: 1,
-				messages: [],
-				stderr: reason,
-				errorMessage: reason,
-				usage: createUsageStats(),
-				failureKind: "runtime",
-				step,
-			};
-		}
-	}
-
-	const resolvedSkills = resolveAgentSkills(agent.skills, defaultCwd);
-	if (resolvedSkills.missing.length > 0) {
+	const handbackError = validateHandbackConfig(agent);
+	if (handbackError) {
 		return {
 			agent: agentName,
 			agentSource: agent.source,
 			task,
 			exitCode: 1,
 			messages: [],
-			stderr: `找不到技能：${resolvedSkills.missing.join(", ")}。检查 .pi/skills、.agents/skills 或用户 skills 目录；也可以改用路径。`,
-			errorMessage: `找不到技能：${resolvedSkills.missing.join(", ")}`,
+			stderr: handbackError,
+			errorMessage: handbackError,
 			usage: createUsageStats(),
 			failureKind: "runtime",
 			step,
 		};
 	}
 
-	const args: string[] = ["--mode", "json", "-p"];
-	if (controls.session) {
-		args.push("--session-id", controls.session.id, "--session-dir", controls.session.dir);
-	} else {
-		args.push("--no-session");
+	const extraIncludeTools =
+		controls.jobId && agent.extensions !== "none"
+			? ["contact_supervisor", "subagent-message", "subagent-inbox"]
+			: [];
+	const sharedCli = buildSharedCliArgs({
+		agent,
+		skillCwd: cwd ?? defaultCwd,
+		modelConfig,
+		requestedCodemode: controls.codemode,
+		session: controls.session,
+		extraIncludeTools,
+	});
+	if (sharedCli.missingSkills.length > 0) {
+		return {
+			agent: agentName,
+			agentSource: agent.source,
+			task,
+			exitCode: 1,
+			messages: [],
+			stderr: `找不到技能：${sharedCli.missingSkills.join(", ")}。检查 .pi/skills、.agents/skills 或用户 skills 目录；也可以改用路径。`,
+			errorMessage: `找不到技能：${sharedCli.missingSkills.join(", ")}`,
+			usage: createUsageStats(),
+			failureKind: "runtime",
+			step,
+		};
 	}
-	// 子代理默认不加载技能；inherit 加载宿主发现，数组按名称/路径解析后显式预加载。
-	if (agent.skills !== "inherit") {
-		args.push("--no-skills");
-		for (const skill of resolvedSkills.paths) {
-			args.push("--skill", skill);
-		}
-	}
-	args.push("--no-prompt-templates");
-	// 默认继承项目/全局 AGENTS.md；显式关闭时传 --no-context-files。
-	if (agent.inheritContextFiles === false) args.push("--no-context-files");
-	// codemode 与父进程严格隔离：只认 agent 配置或本次调用参数，绝不由父会话继承。
-	// undefined 表示未显式配置：显式 tools 列表自行决定，继承模式默认关闭。
-	const codemode = controls.codemode ?? agent.codemode;
-	const deniedTools = new Set((agent.disallowedTools ?? []).map((tool) => tool.trim()).filter(Boolean));
-	const codemodeDenied = deniedTools.has("codemode");
-	// 显式 tools 列表包含 codemode 也是 opt-in；继承模式未声明时默认关闭。
-	const codemodeEnabled =
-		!codemodeDenied &&
-		(codemode === true || (codemode === undefined && Boolean(agent.tools?.includes("codemode"))));
-	// extensions: none 与嵌套/codemode 冲突：需要保留扩展加载。
-	if (
-		agent.extensions === "none" &&
-		!agent.tools?.includes("subagent") &&
-		!codemodeEnabled
-	) {
-		args.push("--no-extensions");
-	}
-	// 本地定制：模型与思考等级由调用前解析（含角色默认与主会话上限封顶）。
-	args.push("--model", modelConfig.model, "--thinking", modelConfig.thinkingLevel);
-	const excludeTools = new Set<string>();
-	if (agent.tools && agent.tools.length > 0) {
-		let tools = agent.tools.filter((tool) => !deniedTools.has(tool));
-		if (codemodeEnabled && !tools.includes("codemode")) tools = [...tools, "codemode"];
-		else if (codemode === false) tools = tools.filter((tool) => tool !== "codemode");
-		// 普通后台子代理需要 contact_supervisor 与 mailbox 工具与父代理互通；
-		// 显式 tools 列表不应把它们挡掉。前台没有 jobId，不注入。
-		if (controls.jobId && agent.extensions !== "none") {
-			for (const bgTool of ["contact_supervisor", "subagent-message", "subagent-inbox"]) {
-				if (!deniedTools.has(bgTool) && !tools.includes(bgTool)) {
-					tools = [...tools, bgTool];
-				}
-			}
-		}
-		if (
-			agent.handback &&
-			agent.extensions !== "none" &&
-			!deniedTools.has("handback") &&
-			!tools.includes("handback")
-		) {
-			tools = [...tools, "handback"];
-		}
-		if (tools.length > 0) args.push("--tools", tools.join(","));
-		else args.push("--no-tools");
-	} else if (agent.tools) {
-		// 空数组表示 tools: none；显式 none 优先于 codemode。
-		args.push("--no-tools");
-	} else {
-		for (const tool of deniedTools) excludeTools.add(tool);
-		const addTools: string[] = [];
-		if (codemodeEnabled) addTools.push("codemode");
-		if (agent.handback && agent.extensions !== "none" && !deniedTools.has("handback")) addTools.push("handback");
-		if (addTools.length > 0) args.push("--tools", addTools.map((tool) => `+${tool}`).join(","));
-	}
-	if (!codemodeEnabled) excludeTools.add("codemode");
-	// 未启用时强制移除，覆盖 settings 的 +codemode；MCP 自动激活不受 CLI exclude 控制。
-	if (excludeTools.size > 0 && !(agent.tools && agent.tools.length === 0)) {
-		args.push("--exclude-tools", [...excludeTools].join(","));
-	}
+
+	const args: string[] = ["--mode", "json", "-p", ...sharedCli.args];
 
 	let tmpPromptDir: string | null = null;
 	let tmpPromptPath: string | null = null;
@@ -315,38 +227,6 @@ async function runSingleAgentUnqueued(
 	};
 
 	const maxTurns = controls.maxTurns ?? agent.maxTurns;
-
-	// 审计记录：每任务一行；失败不影响任务结果。
-	const recordAudit = async () => {
-		if (!sessionId) return;
-		try {
-			await appendAudit(sessionId, {
-				agent: agentName,
-				task: task.slice(0, 200),
-				exitCode: currentResult.exitCode,
-				failureKind: currentResult.failureKind,
-				stopReason: currentResult.stopReason,
-				tokens:
-					currentResult.usage.input +
-					currentResult.usage.output +
-					currentResult.usage.cacheRead +
-					currentResult.usage.cacheWrite,
-				costUsd: currentResult.usage.cost,
-				durationMs: Date.now() - startedAt,
-				artifactPath: currentResult.artifactPath,
-				maxTurns,
-				worktreeBranch: currentResult.worktree?.branch,
-				acceptance: currentResult.acceptance
-					? currentResult.acceptance.passed
-						? "passed"
-						: "failed"
-					: undefined,
-				structured: currentResult.structuredOutput !== undefined,
-			});
-		} catch {
-			// 审计失败不影响任务。
-		}
-	};
 
 	// 由子进程事件流驱动；节流器在 Promise 内赋值，完成时由 flushUpdate 强制刷新。
 	let emitUpdate = () => {};
@@ -368,22 +248,14 @@ async function runSingleAgentUnqueued(
 			}
 		}
 		if (signal?.aborted) throw new Error("Subagent was aborted");
-		const preloaded = agent.defaultReads?.length
-			? await readDefaultReads(effectiveCwd, agent.defaultReads)
-			: undefined;
-		const gitStatus = agent.gitStatus ? await readGitStatus(effectiveCwd) : undefined;
-		const boundedSystemPrompt = [
-			agent.systemPrompt.trim(),
-			preloaded?.text,
-			gitStatus ? `## Git status\n\n\`\`\`\n${gitStatus}\n\`\`\`` : undefined,
-			controls.parentContext,
-			buildSubagentOutputPolicy(maxOutputChars),
-			agent.handback ? buildHandbackPolicy() : undefined,
-		]
-			.filter(Boolean)
-			.join("\n\n");
+		const boundedSystemPrompt = await buildBoundedSystemPrompt({
+			agent,
+			cwd: effectiveCwd,
+			maxOutputChars,
+			parentContext: controls.parentContext,
+		});
 		if (boundedSystemPrompt.trim()) {
-			const tmp = await writePromptToTempFile(agent.name, boundedSystemPrompt);
+			const tmp = await writeTempPromptFile(agent.name, boundedSystemPrompt);
 			tmpPromptDir = tmp.dir;
 			tmpPromptPath = tmp.filePath;
 			args.push("--append-system-prompt", tmpPromptPath);
@@ -660,116 +532,27 @@ async function runSingleAgentUnqueued(
 			currentResult.failureKind = "spawn";
 			throw new Error(`子 agent 进程启动失败：${currentResult.spawnError}`);
 		}
-		// handback 完成契约：成功退出时必须提交结构化结果。
-		if (
-			agent.handback &&
-			currentResult.exitCode === 0 &&
-			currentResult.failureKind === undefined
-		) {
-			const extracted = extractHandback(currentResult.messages);
-			if (extracted === undefined) {
-				currentResult.stopReason = "handback";
-				currentResult.failureKind = "handback";
-				currentResult.errorMessage = "子代理未调用 handback；完成契约要求提交结构化结果。";
-			} else if (!extracted.ok) {
-				currentResult.stopReason = "handback";
-				currentResult.failureKind = "handback";
-				currentResult.errorMessage = `handback 参数非法：${extracted.error}`;
-			} else {
-				currentResult.handback = extracted.value;
-			}
-		}
-		// 成功退出但没有任何文本：视为失败，避免空回答被当成已完成。
-		// 已有失败分类（如 model）时保留原分类，不降级为空回答。
-		if (
-			currentResult.exitCode === 0 &&
-			currentResult.failureKind === undefined &&
-			!currentResult.handback &&
-			!hasTextOutput(currentResult.messages)
-		) {
-			currentResult.stopReason = "empty";
-			currentResult.failureKind = "empty";
-			currentResult.errorMessage = currentResult.errorMessage || "子代理未返回任何文本输出";
-		}
-		// 输出格式契约：agent 声明 output: json 时由父进程解析校验。
-		if (
-			agent.output === "json" &&
-			currentResult.exitCode === 0 &&
-			currentResult.failureKind === undefined
-		) {
-			let parsed: unknown;
-			try {
-				parsed = parseStructuredOutput(
-					currentResult.handback?.summary || getFinalOutput(currentResult.messages),
-				);
-			} catch (error) {
-				currentResult.failureKind = "schema";
-				currentResult.stopReason = "schema";
-				currentResult.errorMessage = `输出不是合法 JSON：${(error as Error).message}`;
-			}
-			if (currentResult.failureKind === undefined && agent.outputSchema) {
-				try {
-					const schema = await loadOutputSchema(agent.outputSchema, effectiveCwd);
-					const errors = validateAgainstSchema(parsed, schema);
-					if (errors.length > 0) throw new Error(errors.slice(0, 5).join("; "));
-				} catch (error) {
-					currentResult.failureKind = "schema";
-					currentResult.stopReason = "schema";
-					currentResult.errorMessage = `输出不符合 outputSchema：${(error as Error).message}`;
-					parsed = undefined;
-				}
-			}
-			if (currentResult.failureKind === undefined) currentResult.structuredOutput = parsed;
-		}
-		const hasDeliverable = Boolean(currentResult.handback) || hasTextOutput(currentResult.messages);
-		// 验收命令只来自 agent frontmatter；模型只能选择 agent，无法传入命令。
-		const verifyCommand = agent.verify?.trim();
-		if (
-			verifyCommand &&
-			controls.exec &&
-			!controls.skipAcceptance &&
-			currentResult.exitCode === 0 &&
-			currentResult.failureKind === undefined &&
-			hasDeliverable &&
-			!signal?.aborted
-		) {
-			const acceptance = await runAcceptance({
-				command: verifyCommand,
+		// 统一后置流水线：handback → 空输出 → JSON/Schema → verify 验收 → artifact 落盘。
+		applyHandbackContract(agent.handback, currentResult);
+		applyEmptyOutputCheck(currentResult);
+		await applyOutputSchemaContract(
+			{ output: agent.output, outputSchema: agent.outputSchema, cwd: effectiveCwd },
+			currentResult,
+		);
+		await applyAcceptanceContract(
+			{
+				verify: agent.verify,
+				verifyTimeoutMs: resolveAcceptanceTimeout(agent, DEFAULT_ACCEPTANCE_TIMEOUT_MS),
 				cwd: effectiveCwd,
-				timeoutMs: resolveAcceptanceTimeout(agent, DEFAULT_ACCEPTANCE_TIMEOUT_MS),
-				signal,
 				exec: controls.exec,
+				skipAcceptance: controls.skipAcceptance,
+				signal,
 				unsetEnv: agent.unsetEnv,
-			});
-			if (signal?.aborted) throw new Error("Subagent was aborted");
-			currentResult.acceptance = acceptance;
-			if (!acceptance.passed) {
-				currentResult.failureKind = "acceptance";
-				currentResult.stopReason = "acceptance";
-				currentResult.errorMessage = `验收命令失败（${verifyCommand}，exit ${acceptance.exitCode}${acceptance.timedOut ? "，超时" : ""}）：${acceptance.output || "(无输出)"}`;
-			}
-		}
-		// 完整输出较大时落盘（成功与失败都保留），模型只接收摘要与路径。
-		if (sessionId && hasDeliverable) {
-			const fullOutput = resultOutput(currentResult);
-			if (shouldPersistOutput(fullOutput)) {
-				try {
-					const artifact = await writeArtifact({
-						sessionId,
-						agent: agentName,
-						task,
-						output: fullOutput,
-						model: currentResult.model,
-						usage: currentResult.usage,
-						status: currentResult.failureKind ? `failed (${currentResult.failureKind})` : "ok",
-					});
-					currentResult.artifactPath = artifact.path;
-					currentResult.artifactTruncated = artifact.truncated;
-				} catch {
-					// 落盘是附加能力，不能因为它失败而让任务失败。
-				}
-			}
-		}
+			},
+			currentResult,
+		);
+		if (signal?.aborted) throw new Error("Subagent was aborted");
+		await persistResultArtifact({ sessionId, agentName, task }, currentResult);
 		return currentResult;
 	} catch (error) {
 		currentResult.exitCode = 1;
@@ -813,20 +596,18 @@ async function runSingleAgentUnqueued(
 				}
 			}
 		}
-		if (tmpPromptPath)
-			try {
-				fs.unlinkSync(tmpPromptPath);
-			} catch {
-				/* ignore */
-			}
-		if (tmpPromptDir)
-			try {
-				fs.rmdirSync(tmpPromptDir);
-			} catch {
-				/* ignore */
-			}
+		cleanupTempPromptFile(tmpPromptPath, tmpPromptDir);
 		// 审计放在 finally，确保 worktree 收尾后的最终状态被记录。
-		await recordAudit();
+		await recordRunAudit(
+			{
+				sessionId,
+				agentName,
+				task,
+				durationMs: Date.now() - startedAt,
+				maxTurns,
+			},
+			currentResult,
+		);
 	}
 }
 
