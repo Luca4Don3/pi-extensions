@@ -226,8 +226,21 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 		const maxOutputChars = Number(frontmatter.maxOutputChars);
 		const maxPreviousChars = Number(frontmatter.maxPreviousChars);
 		// 兼容两种常见键名：allowed_subagents 与 subagent_agents。
+		// 显式 none / [] 表示禁止派发任何子代理，不能退化成未声明（不限制）。
 		const allowedRaw = raw.allowed_subagents ?? raw.subagent_agents;
-		const allowedSubagents = readStringList(allowedRaw);
+		let allowedSubagents: string[] | undefined;
+		if (typeof allowedRaw === "string" && allowedRaw.trim().toLowerCase() === "none") {
+			allowedSubagents = [];
+		} else if (Array.isArray(allowedRaw)) {
+			const parsed = readStringList(allowedRaw);
+			if (!parsed || (parsed.length === 1 && parsed[0].toLowerCase() === "none")) {
+				allowedSubagents = [];
+			} else {
+				allowedSubagents = parsed;
+			}
+		} else {
+			allowedSubagents = readStringList(allowedRaw);
+		}
 		const verifyRaw = raw.verify;
 		const verify = typeof verifyRaw === "string" && verifyRaw.trim() ? verifyRaw.trim() : undefined;
 		const verifyTimeoutMs = Number(frontmatter.verifyTimeoutMs);
@@ -302,8 +315,7 @@ function loadAgentsFromDir(dir: string, source: AgentConfig["source"]): AgentCon
 			model,
 			maxOutputChars: Number.isFinite(maxOutputChars) && maxOutputChars > 0 ? maxOutputChars : undefined,
 			maxPreviousChars: Number.isFinite(maxPreviousChars) && maxPreviousChars > 0 ? maxPreviousChars : undefined,
-			allowedSubagents:
-				allowedSubagents && allowedSubagents.length > 0 ? allowedSubagents : undefined,
+			allowedSubagents,
 			verify,
 			verifyTimeoutMs:
 				Number.isFinite(verifyTimeoutMs) && verifyTimeoutMs >= 1000 ? verifyTimeoutMs : undefined,

@@ -131,3 +131,47 @@ test("未传 jobId 时前台子进程不继承父 job 身份", () => {
 	assert.equal(env[JOB_ID_ENV], undefined);
 	assert.equal(env.PI_SUBAGENT_SUPERVISOR_DISABLED, undefined);
 });
+
+test("unsetEnv 不能移除宿主 PI_SUBAGENT_* 策略变量", async () => {
+	const lintModule = await jiti.import(new URL("../lint.ts", import.meta.url).pathname);
+	const env = buildChildEnvironment(
+		{
+			unsetEnv: [
+				"TEST_SECRET",
+				"PI_SUBAGENT_ALLOWED_MODELS",
+				"PI_SUBAGENT_MAX_COST_USD",
+				"PI_SUBAGENT_MAX_TOKENS",
+				"PI_SUBAGENT_MAX_DEPTH",
+				"pi_subagent_max_concurrency",
+			],
+		},
+		0,
+		{
+			TEST_SECRET: "strip-me",
+			PI_SUBAGENT_ALLOWED_MODELS: "anthropic/*",
+			PI_SUBAGENT_MAX_COST_USD: "1.5",
+			PI_SUBAGENT_MAX_TOKENS: "50000",
+			PI_SUBAGENT_MAX_DEPTH: "1",
+			pi_subagent_max_concurrency: "2",
+		},
+	);
+	assert.equal(env.TEST_SECRET, undefined);
+	assert.equal(env.PI_SUBAGENT_ALLOWED_MODELS, "anthropic/*");
+	assert.equal(env.PI_SUBAGENT_MAX_COST_USD, "1.5");
+	assert.equal(env.PI_SUBAGENT_MAX_TOKENS, "50000");
+	assert.equal(env.PI_SUBAGENT_MAX_DEPTH, "1");
+	assert.equal(env.pi_subagent_max_concurrency, "2");
+
+	const issues = lintModule.lintAgents([
+		{
+			name: "leaky",
+			description: "d",
+			systemPrompt: "",
+			source: "project",
+			filePath: "leaky.md",
+			unsetEnv: ["PI_SUBAGENT_ALLOWED_MODELS", "NORMAL_SECRET"],
+		},
+	]);
+	assert.equal(issues.length, 1);
+	assert.match(issues[0].message, /PI_SUBAGENT_ALLOWED_MODELS/);
+});
